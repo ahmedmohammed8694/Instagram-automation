@@ -274,11 +274,33 @@ def _set_remote(cfg, account_id: str, ch: dict):
 
 
 # ---------------------------------------------------------------- API keys
-KEY_SHAPES = {"youtube_api": re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
-              "anthropic": re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,400}")}
-KEY_SECRETS = {"youtube_api": "key:youtube_api", "anthropic": "anthropic:api_key"}   # route name -> secret store name
-KEY_HINTS = {"youtube_api": "that does not look like a YouTube Data API key (it starts with AIza and is 39 characters)",
-             "anthropic": "that does not look like an Anthropic API key (it starts with sk-ant-)"}
+KEY_SHAPES = {
+    "youtube_api": re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
+    "anthropic": re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,400}"),
+    "gemini": re.compile(r"[A-Za-z0-9._\-]{20,400}"),
+    "openai": re.compile(r"sk-[A-Za-z0-9._\-]{20,400}"),
+    "grok": re.compile(r"[A-Za-z0-9._\-]{20,400}"),
+    "openrouter": re.compile(r"sk-or-[A-Za-z0-9._\-]{20,400}|[A-Za-z0-9._\-]{20,400}"),
+    "custom": re.compile(r"\S{4,400}"),
+}
+KEY_SECRETS = {
+    "youtube_api": "key:youtube_api",
+    "anthropic": "anthropic:api_key",
+    "gemini": "gemini:api_key",
+    "openai": "openai:api_key",
+    "grok": "grok:api_key",
+    "openrouter": "openrouter:api_key",
+    "custom": "custom:api_key",
+}   # route name -> secret store name
+KEY_HINTS = {
+    "youtube_api": "that does not look like a YouTube Data API key (it starts with AIza and is 39 characters)",
+    "anthropic": "that does not look like an Anthropic API key (it starts with sk-ant-)",
+    "gemini": "that does not look like a valid Gemini API key",
+    "openai": "that does not look like an OpenAI API key (it starts with sk-)",
+    "grok": "that does not look like a valid Grok (xAI) API key",
+    "openrouter": "that does not look like a valid OpenRouter API key",
+    "custom": "enter a valid API key (at least 4 characters, no spaces)",
+}
 
 
 def set_key(cfg, name: str, value) -> None:

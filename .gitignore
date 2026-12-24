@@ -18,3 +18,7 @@ dist/
 build/
 *.egg-info
 .pytest_cache/
+tools/
+cloudflare-dashboard/node_modules/
+cloudflare-dashboard/.wrangler/
+cloudflare-dashboard/.dryrun/

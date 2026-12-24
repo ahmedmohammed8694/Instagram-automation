@@ -8,4 +8,5 @@ google-auth-httplib2==0.4.4
 keyring==25.7.0
 mediapipe==1.2.3
 anthropic==1.17.0
+google-genai>=1.0.0
 tzdata>=2025.2; sys_platform == "win32"

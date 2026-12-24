@@ -258,15 +258,113 @@ def extract_json(text: str) -> dict | None:
 # it can be found, else the AI is unavailable) | "cli" | "api". Everything that talks to Claude goes through
 # run_claude / run_claude_raw below; their return contracts are the same for both backends.
 KEY_SECRET = "anthropic:api_key"
-BACKENDS = ("auto", "cli", "api")
+GEMINI_KEY_SECRET = "gemini:api_key"
+OPENAI_KEY_SECRET = "openai:api_key"
+GROK_KEY_SECRET = "grok:api_key"
+OPENROUTER_KEY_SECRET = "openrouter:api_key"
+CUSTOM_KEY_SECRET = "custom:api_key"
+
+BACKENDS = ("auto", "cli", "api", "gemini", "openai", "grok", "openrouter", "custom")
 DEFAULT_API_MODEL = "claude-opus-5-5"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
+DEFAULT_GROK_MODEL = "grok-3-mini"
+DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+DEFAULT_CUSTOM_MODEL = "default"
+DEFAULT_CUSTOM_BASE_URL = "https://api.openai.com/v1"
+
+PROVIDER_INFO = {
+    "api": {"label": "Anthropic", "secret": KEY_SECRET, "env": ("ANTHROPIC_API_KEY",), "default_model": DEFAULT_API_MODEL, "cfg_model": "api_model"},
+    "gemini": {"label": "Gemini", "secret": GEMINI_KEY_SECRET, "env": ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "default_model": DEFAULT_GEMINI_MODEL, "cfg_model": "gemini_model"},
+    "openai": {"label": "ChatGPT", "secret": OPENAI_KEY_SECRET, "env": ("OPENAI_API_KEY",), "default_model": DEFAULT_OPENAI_MODEL, "cfg_model": "openai_model", "base_url": "https://api.openai.com/v1"},
+    "grok": {"label": "Grok (xAI)", "secret": GROK_KEY_SECRET, "env": ("XAI_API_KEY", "GROK_API_KEY"), "default_model": DEFAULT_GROK_MODEL, "cfg_model": "grok_model", "base_url": "https://api.x.ai/v1"},
+    "openrouter": {"label": "OpenRouter", "secret": OPENROUTER_KEY_SECRET, "env": ("OPENROUTER_API_KEY",), "default_model": DEFAULT_OPENROUTER_MODEL, "cfg_model": "openrouter_model", "base_url": "https://openrouter.ai/api/v1"},
+    "custom": {"label": "Openomine / Custom", "secret": CUSTOM_KEY_SECRET, "env": ("CUSTOM_AI_API_KEY", "OPENOMINE_API_KEY"), "default_model": DEFAULT_CUSTOM_MODEL, "cfg_model": "custom_model"},
+}
+
 API_MODEL_ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
 FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")   # models that take the server-side fallback beta
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 API_MAX_TOKENS = 16000
-UNAVAILABLE_MSG = ("The AI is not connected. In Settings > AI add an Anthropic API key, or install Claude Code "
-                   "(npm install -g @anthropic-ai/claude-code) and sign in with `claude`.")
+UNAVAILABLE_MSG = ("The AI is not connected. In Settings > AI add an API key for Gemini, ChatGPT, Grok, OpenRouter, "
+                   "Anthropic, or Openomine/Custom, or install Claude Code and sign in with `claude`.")
 AUTH_MSG = "Anthropic rejected the API key: replace it in Settings > AI"
+
+
+def _stored_secret(secret_name: str) -> str | None:
+    from . import secrets
+    try:
+        return secrets.get(secret_name) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _env_key(names: tuple[str, ...]) -> str | None:
+    import os
+    for n in names:
+        v = os.environ.get(n, "").strip()
+        if v:
+            return v
+    return None
+
+
+def provider_key(backend: str) -> str | None:
+    info = PROVIDER_INFO.get(backend)
+    if not info:
+        return None
+    return _stored_secret(info["secret"]) or _env_key(info["env"])
+
+
+def provider_model(cfg, backend: str) -> str:
+    import os
+    if backend == "api":
+        return api_model(cfg)
+    if backend == "gemini":
+        return gemini_model(cfg)
+    if backend == "cli":
+        return str(cfg.ai.model)
+    info = PROVIDER_INFO.get(backend)
+    if not info:
+        return str(cfg.ai.model)
+    if cfg is not None:
+        m = str(getattr(cfg.ai, info["cfg_model"], "") or "").strip()
+        if m:
+            return m
+    env_override = os.environ.get(f"{backend.upper()}_MODEL", "").strip()
+    return env_override or info["default_model"]
+
+
+def custom_base_url(cfg=None) -> str:
+    import os
+    if cfg is not None:
+        u = str(getattr(cfg.ai, "custom_base_url", "") or "").strip()
+        if u:
+            return u.rstrip("/")
+    return (os.environ.get("CUSTOM_AI_BASE_URL", "").strip() or os.environ.get("OPENOMINE_BASE_URL", "").strip() or DEFAULT_CUSTOM_BASE_URL).rstrip("/")
+
+
+def stored_gemini_api_key() -> str | None:
+    return _stored_secret(GEMINI_KEY_SECRET)
+
+
+def gemini_api_key() -> str | None:
+    return provider_key("gemini")
+
+
+def gemini_model(cfg=None) -> str:
+    import os
+    if cfg is not None:
+        m = str(getattr(cfg.ai, "gemini_model", "") or "").strip()
+        if m and m != DEFAULT_GEMINI_MODEL:
+            return m
+    env = os.environ.get("GEMINI_MODEL", "").strip()
+    if env:
+        return env
+    if cfg is not None:
+        m = str(getattr(cfg.ai, "gemini_model", "") or "").strip()
+        if m:
+            return m
+    return DEFAULT_GEMINI_MODEL
 
 
 def stored_api_key() -> str | None:
@@ -296,12 +394,13 @@ def backend_setting(cfg) -> str:
 
 
 def active_backend(cfg) -> str:
-    """"api", "cli" or "none" (nothing usable is configured)."""
+    """Active backend id, or 'none' when nothing usable is configured."""
     want = backend_setting(cfg)
-    if want in ("api", "cli"):
+    if want in ("api", "cli", "gemini", "openai", "grok", "openrouter", "custom"):
         return want
-    if api_key():
-        return "api"
+    for b in ("api", "gemini", "openai", "grok", "openrouter", "custom"):
+        if provider_key(b):
+            return b
     return "cli" if cli_found(cfg) else "none"
 
 
@@ -311,16 +410,29 @@ def api_model(cfg) -> str:
 
 
 def status(cfg) -> dict:
-    """What the Settings > AI block shows. Never contains the key; makes no network call."""
-    import os
+    """What the Settings > AI block shows. Never contains any key; makes no network call."""
     act = active_backend(cfg)
-    stored = stored_api_key() is not None
-    env = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
     cli = cli_found(cfg)
-    ready = (act == "api" and (stored or env)) or (act == "cli" and cli)
-    return {"configured": stored or env, "key_stored": stored, "key_from_env": env and not stored,
+    providers = {}
+    for b, info in PROVIDER_INFO.items():
+        ks = _stored_secret(info["secret"]) is not None
+        ke = bool(_env_key(info["env"]))
+        providers[b] = {
+            "label": info["label"],
+            "key_stored": ks,
+            "key_from_env": ke and not ks,
+            "configured": ks or ke,
+            "model": provider_model(cfg, b),
+        }
+    stored = providers["api"]["key_stored"]
+    env = providers["api"]["key_from_env"]
+    any_cfg = any(p["configured"] for p in providers.values())
+    ready = (act == "cli" and cli) or (act in providers and providers[act]["configured"])
+    model = provider_model(cfg, act) if act in providers else str(cfg.ai.model)
+    return {"configured": any_cfg, "key_stored": stored, "key_from_env": env,
             "backend_setting": backend_setting(cfg), "backend": act, "cli_found": cli, "ready": bool(ready),
-            "model": api_model(cfg) if act == "api" else str(cfg.ai.model), "api_model": api_model(cfg),
+            "model": model, "api_model": api_model(cfg), "gemini_model": gemini_model(cfg),
+            "custom_base_url": custom_base_url(cfg), "providers": providers,
             "enabled": bool(cfg.ai.enabled)}
 
 
@@ -433,12 +545,123 @@ def _run_cli(cfg, prompt: str, image: Path | None = None, raw: bool = False):
     return obj
 
 
+def _run_gemini(cfg, prompt: str, image: Path | None = None, raw: bool = False):
+    """One Gemini generate_content call using the official google-genai SDK."""
+    from google import genai
+    from google.genai import types
+    from . import secrets
+    key = gemini_api_key()
+    if not key:
+        raise RuntimeError("No Gemini API key: set GEMINI_API_KEY (or store it under gemini:api_key).")
+    secrets.prime([GEMINI_KEY_SECRET])
+    secrets._remember(key)
+    model = gemini_model(cfg)
+    client = genai.Client(api_key=key)
+    contents: list = []
+    if image:
+        contents.append(types.Part.from_bytes(data=Path(image).read_bytes(), mime_type="image/jpeg"))
+    contents.append(prompt)
+    cfg_kw = {}
+    if not raw:
+        cfg_kw["response_mime_type"] = "application/json"
+    try:
+        resp = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=types.GenerateContentConfig(**cfg_kw) if cfg_kw else None,
+        )
+    except Exception as e:
+        raise RuntimeError(f"Gemini API error: {_api_error_text(e)}") from None
+    text = (getattr(resp, "text", None) or "").strip()
+    if not text:
+        raise RuntimeError("Gemini returned an empty response.")
+    if raw:
+        return text
+    obj = extract_json(text)
+    if obj is None:
+        raise ValueError(f"no JSON in gemini reply: {text[:200]!r}")
+    return obj
+
+
+def _run_openai_compat(cfg, backend: str, prompt: str, image: Path | None = None, raw: bool = False):
+    """Call any OpenAI-compatible /chat/completions endpoint (ChatGPT, Grok, OpenRouter, Openomine/Custom)."""
+    import base64
+    import urllib.error
+    import urllib.request
+    from . import secrets
+    info = PROVIDER_INFO[backend]
+    key = provider_key(backend)
+    if not key:
+        raise RuntimeError(f"No {info['label']} API key: add one in Settings > AI.")
+    secrets.prime([info["secret"]])
+    secrets._remember(key)
+    model = provider_model(cfg, backend)
+    base_url = custom_base_url(cfg) if backend == "custom" else info["base_url"]
+    url = f"{base_url.rstrip('/')}/chat/completions"
+
+    content: list | str
+    if image:
+        b64 = base64.b64encode(Path(image).read_bytes()).decode("ascii")
+        content = [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": prompt},
+        ]
+    else:
+        content = prompt
+
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if not raw and backend in ("openai", "grok"):
+        payload["response_format"] = {"type": "json_object"}
+
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "User-Agent": "operator-clipper/1.0",
+    }
+    if backend == "openrouter":
+        headers["HTTP-Referer"] = "https://github.com/theoperatorlogs/operator-clipper"
+        headers["X-Title"] = "Operator Clipper"
+
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=float(cfg.ai.timeout_seconds)) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"{info['label']} API error {e.code}: {_api_error_text(Exception(err_body))}") from None
+    except Exception as e:
+        raise RuntimeError(f"{info['label']} request failed: {_api_error_text(e)}") from None
+
+    choices = data.get("choices") or []
+    msg = (choices[0].get("message") or {}) if choices else {}
+    text = (msg.get("content") or "").strip()
+    if not text:
+        raise RuntimeError(f"{info['label']} returned an empty response.")
+    if raw:
+        return text
+    obj = extract_json(text)
+    if obj is None:
+        raise ValueError(f"no JSON in {backend} reply: {text[:200]!r}")
+    return obj
+
+
 def run_claude(cfg, prompt: str, stop=None, image: Path | None = None, raw: bool = False):
-    """Ask Claude (API key or Claude Code CLI, see ai.backend). Returns the parsed JSON object, or the reply text with
-    raw=True. Raises on any failure (callers fall back to the heuristic)."""
+    """Ask the configured AI provider (Anthropic, Gemini, ChatGPT, Grok, OpenRouter, Openomine/Custom, or Claude Code CLI).
+    Returns the parsed JSON object, or the reply text with raw=True. Raises on any failure."""
     act = active_backend(cfg)
     if act == "api":
         return _run_api(cfg, prompt, image, raw)
+    if act == "gemini":
+        return _run_gemini(cfg, prompt, image, raw)
+    if act in ("openai", "grok", "openrouter", "custom"):
+        return _run_openai_compat(cfg, act, prompt, image, raw)
     if act == "cli":
         return _run_cli(cfg, prompt, image, raw)
     raise RuntimeError(UNAVAILABLE_MSG)
@@ -449,11 +672,12 @@ def run_claude_raw(cfg, prompt: str, image: Path | None = None) -> str:
 
 
 def check_connection(cfg) -> dict:
-    """One tiny real call for the Settings > AI "Test AI" button (the only paid call outside clip judging).
+    """One tiny real call for the Settings > AI "Test AI" button.
     Returns {"ok": True, "backend", "model", "reply"}; raises with a scrubbed message on failure."""
     act = active_backend(cfg)
     reply = run_claude_raw(cfg, "Reply with the single word: pong").strip()
-    return {"ok": True, "backend": act, "model": api_model(cfg) if act == "api" else str(cfg.ai.model), "reply": reply[:40]}
+    model = provider_model(cfg, act) if act in PROVIDER_INFO else str(cfg.ai.model)
+    return {"ok": True, "backend": act, "model": model, "reply": reply[:40]}
 
 
 FACECAM_PROMPT = ('This is a frame from a live stream. Find the streamer\'s webcam / facecam overlay (the box showing the '

@@ -175,6 +175,13 @@ def check_ai(cfg) -> Check:
         return Check(WARN, "AI backend", "ai.enabled is false: clips get a heuristic range and templated text",
                      "set enabled = true under [ai] in config.toml")
     fix = "Settings > AI: paste an Anthropic API key, or install Claude Code (npm install -g @anthropic-ai/claude-code) and run `claude` once"
+    if st["backend"] in ("gemini", "openai", "grok", "openrouter", "custom"):
+        p = (st.get("providers") or {}).get(st["backend"], {})
+        label = p.get("label", st["backend"])
+        if p.get("configured"):
+            src = "from environment" if p.get("key_from_env") else "stored"
+            return Check(OK, "AI backend", f"{label} API key {src}, model {p.get('model') or st['model']}")
+        return Check(FAIL, "AI backend", f"ai.backend is \"{st['backend']}\" but no key is set", f"Settings > AI: add a {label} API key")
     if st["backend"] == "api":
         if st["configured"]:
             return Check(OK, "AI backend", f"Anthropic API key {'from ANTHROPIC_API_KEY' if st['key_from_env'] else 'stored'}, model {st['api_model']}")

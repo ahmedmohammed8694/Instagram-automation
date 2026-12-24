@@ -50,11 +50,17 @@ DEFAULTS: dict = {
                  "font": "",                 # "" = the bundled heavy font (assets/fonts); or a path to any .ttf / .otf
                  "font_size": 92, "mode": "reactions"},
     "ai": {"enabled": True, "cli": "~/.local/bin/claude", "model": "sonnet",
-           "backend": "auto",            # auto = API key if one is stored (or ANTHROPIC_API_KEY is set), else the Claude Code CLI
+           "backend": "auto",            # auto | cli | api | gemini | openai | grok | openrouter | custom
            "api_model": "claude-opus-5-5",
+           "gemini_model": "gemini-3.5-flash-lite",
+           "openai_model": "gpt-4.1-mini",
+           "grok_model": "grok-3-mini",
+           "openrouter_model": "google/gemini-2.5-flash",
+           "custom_model": "default",
+           "custom_base_url": "https://api.openai.com/v1",
            "timeout_seconds": 120, "min_score": 4, "playbook_file": "playbook.md",
            "launch_mode": True,          # new game: first looks (places, cars, apps, mechanics) count as postable
-           "frames": True,               # send a frame contact sheet so Claude can SEE the moment
+           "frames": True,               # send a frame contact sheet so the AI can SEE the moment
            "frame_every_seconds": 10},
     # seo.games: optional hand-written keyword entries (match / keyword / hashtags / tags / aliases); they win over the
     # [seo] section of the niche packs, which carry the built-in ones.
@@ -334,8 +340,14 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     "audio.loudnorm": {"t": "bool"},
     "audio.experiment_share": {"t": "num", "min": 0, "max": 0.5},
     "audio.music_db": {"t": "num", "min": -40, "max": 0},
-    "ai.backend": {"t": "enum", "values": ("auto", "cli", "api")},
-    "ai.api_model": {"t": "str", "maxlen": 60},
+    "ai.backend": {"t": "enum", "values": ("auto", "cli", "api", "gemini", "openai", "grok", "openrouter", "custom")},
+    "ai.api_model": {"t": "str", "maxlen": 120},
+    "ai.gemini_model": {"t": "str", "maxlen": 120},
+    "ai.openai_model": {"t": "str", "maxlen": 120},
+    "ai.grok_model": {"t": "str", "maxlen": 120},
+    "ai.openrouter_model": {"t": "str", "maxlen": 160},
+    "ai.custom_model": {"t": "str", "maxlen": 160},
+    "ai.custom_base_url": {"t": "str", "maxlen": 240},
     "ai.launch_mode": {"t": "bool"},
     "ai.min_score": {"t": "num", "min": 0, "max": 10},
     "trends.enabled": {"t": "bool"},

@@ -28,6 +28,8 @@ def _isolated(monkeypatch, tmp_path):
     from clipper import trends as _trends
     monkeypatch.setattr(_trends, "FEED_RETRY_PAUSE_S", 0.0)   # never sleep between feed retries in tests
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     secrets.configure(directory=tmp_path / "data" / "secrets")      # never a previous test's folder
     secrets.forget_all_known()
     from clipper import ai

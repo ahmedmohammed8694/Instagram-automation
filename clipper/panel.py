@@ -290,16 +290,39 @@ HTML = r"""
 <section class="csec" id="s-ai" data-sec="ai" aria-labelledby="h-ai"><header class="cs-h"><h2 id="h-ai">AI</h2><p class="cs-d">Clip picking and the playbook</p></header><div class="cbody">
  <div class="sub" id="ai-conn"><h3>Connect the AI</h3>
   <div class="help" id="ai-state">Checking...</div>
-  <div class="fld"><span class="lab" id="ai-be-l">How the clipper talks to Claude</span>
-   <div class="seg" role="radiogroup" aria-labelledby="ai-be-l" id="ai-backend"><button type="button" role="radio" data-v="auto">Auto</button><button type="button" role="radio" data-v="cli">Claude Code</button><button type="button" role="radio" data-v="api">API key</button></div>
-   <div class="help">Auto uses your Anthropic API key when one is saved, otherwise the Claude Code login on this computer.</div></div>
-  <div class="fld"><label for="ai-key">Anthropic API key</label>
-   <form id="ai-kform" class="csave" autocomplete="off"><input type="password" id="ai-key" class="cp-in" style="flex:1;min-width:220px" placeholder="Paste key (sk-ant-...)" autocomplete="new-password" autocapitalize="off" spellcheck="false" data-lpignore="true"><button type="submit" class="cbtn" id="ai-kbtn">Save</button><button type="button" class="cbtn dng" id="ai-krm" hidden>Remove</button></form>
+  <div class="fld"><span class="lab" id="ai-be-l">Active AI provider</span>
+   <div class="seg" role="radiogroup" aria-labelledby="ai-be-l" id="ai-backend" style="flex-wrap:wrap">
+    <button type="button" role="radio" data-v="auto">Auto</button>
+    <button type="button" role="radio" data-v="gemini">Gemini</button>
+    <button type="button" role="radio" data-v="openai">ChatGPT</button>
+    <button type="button" role="radio" data-v="grok">Grok</button>
+    <button type="button" role="radio" data-v="openrouter">OpenRouter</button>
+    <button type="button" role="radio" data-v="custom">Openomine / Custom</button>
+    <button type="button" role="radio" data-v="api">Anthropic</button>
+    <button type="button" role="radio" data-v="cli">Claude Code</button>
+   </div>
+   <div class="help">Auto uses the first provider that has an API key saved (or env var set), else Claude Code. All providers support video frame analysis.</div></div>
+  <div class="fld"><label for="ai-kprov">API key provider</label>
+   <select id="ai-kprov">
+    <option value="gemini">Google Gemini (aistudio.google.com)</option>
+    <option value="openai">OpenAI / ChatGPT (platform.openai.com)</option>
+    <option value="grok">xAI / Grok (console.x.ai)</option>
+    <option value="openrouter">OpenRouter — all models (openrouter.ai)</option>
+    <option value="custom">Openomine / Custom OpenAI-compatible</option>
+    <option value="anthropic">Anthropic / Claude (console.anthropic.com)</option>
+   </select></div>
+  <div class="fld"><label for="ai-key" id="ai-key-lbl">API key</label>
+   <form id="ai-kform" class="csave" autocomplete="off"><input type="password" id="ai-key" class="cp-in" style="flex:1;min-width:220px" placeholder="Paste API key..." autocomplete="new-password" autocapitalize="off" spellcheck="false" data-lpignore="true"><button type="submit" class="cbtn" id="ai-kbtn">Save</button><button type="button" class="cbtn dng" id="ai-krm" hidden>Remove</button></form>
    <div class="cmsg" id="ai-kmsg"></div>
-   <div class="help">Write-only: the key goes into your Keychain (or the restricted secrets folder) and is never shown again. Get one at console.anthropic.com.</div></div>
-  <div class="fld"><label for="ai-model">Model for the API key</label><select id="ai-model"><option value="claude-opus-5-5">Opus 5.5 (recommended)</option><option value="claude-sonnet-5-5">Sonnet 5.5</option><option value="claude-haiku-5-5">Haiku 5.5</option></select></div>
+   <div class="help" id="ai-key-help">Write-only: saved securely in Windows Credential Manager and never shown again.</div></div>
+  <div class="fld" id="ai-base-wrap" hidden><label for="ai-base-url">Openomine / Custom Base URL (OpenAI-compatible)</label>
+   <input type="text" id="ai-base-url" class="cp-in" placeholder="https://api.openai.com/v1">
+   <div class="help">Works with Openomine, Ollama (<code>http://localhost:11434/v1</code>), LM Studio, Groq, DeepSeek, Together, etc.</div></div>
+  <div class="fld"><label for="ai-model" id="ai-model-lbl">Model preset</label><select id="ai-model"></select></div>
+  <div class="fld"><label for="ai-model-custom">Or type any custom model ID (overrides preset)</label>
+   <input type="text" id="ai-model-custom" class="cp-in" placeholder="e.g. gemini-3.5-flash-lite, gpt-4.1, grok-3, openai/gpt-4o"></div>
   <div class="csave"><button data-save="aiconn">Save</button><button type="button" class="cbtn sec" id="ai-test">Test AI</button><span class="cmsg" id="m-aiconn"></span><span class="cmsg" id="ai-tmsg"></span></div>
-  <div class="help">API calls are billed by Anthropic to your key. Test AI makes one tiny call with whatever is selected above.</div>
+  <div class="help">Test AI makes one tiny call with whichever provider &amp; model is selected above.</div>
  </div>
  <div class="sub"><h3>Picking clips</h3><div class="cgrid">
   <div class="fld"><span class="lab">Launch mode</span><label class="chk"><input type="checkbox" id="i-launch"> First looks of a new game count as postable</label></div>
@@ -425,8 +448,10 @@ function fillSettings(){
  $("#l-caps").value=s.captions.mode;$("#l-prem").checked=!!s.clip.premise;$("#l-wm").value=s.clip.watermark||"";$("#l-min").value=s.clip.min_seconds;$("#l-max").value=s.clip.max_seconds;
  $("#a-on").checked=!!s.audio.enabled;$("#a-ln").checked=!!s.audio.loudnorm;$("#a-exp").value=Math.round((s.audio.experiment_share||0)*100);$("#a-db").value=s.audio.music_db;
  $("#i-launch").checked=!!s.ai.launch_mode;$("#i-min").value=s.ai.min_score;
- aiBackend=["auto","cli","api"].includes(s.ai.backend)?s.ai.backend:"auto";setSeg("#ai-backend",aiBackend);
- {const m=$("#ai-model"),want=s.ai.api_model||"claude-opus-5-5";if(![...m.options].some(o=>o.value===want)){const o=document.createElement("option");o.value=want;o.textContent=want;m.append(o)}m.value=want}
+ const AI_ALL_BACKENDS=["auto","gemini","openai","grok","openrouter","custom","api","cli"];
+ aiBackend=AI_ALL_BACKENDS.includes(s.ai.backend)?s.ai.backend:"auto";setSeg("#ai-backend",aiBackend);
+ if($("#ai-base-url"))$("#ai-base-url").value=s.ai.custom_base_url||"https://api.openai.com/v1";
+ syncAiModelUi(aiBackend==="auto"||aiBackend==="cli"?"gemini":aiBackend);
  mark("#ai-model","ai.api_model");
  if(s.niche){const nd=$("#n-def");if([...nd.options].some(o=>o.value===s.niche.default))nd.value=s.niche.default}
  mark("#n-def","niche.default");
@@ -473,7 +498,15 @@ const payloads={
  look:()=>({clip:{layouts:{stack:Number(val("#l-stack")),headline:Number(val("#l-headline")),meme:Number(val("#l-meme"))},premise:$("#l-prem").checked,watermark:val("#l-wm"),min_seconds:num("#l-min"),max_seconds:num("#l-max")},captions:{mode:val("#l-caps")}}),
  sound:()=>({audio:{enabled:$("#a-on").checked,loudnorm:$("#a-ln").checked,experiment_share:Number(val("#a-exp"))/100,music_db:Number(val("#a-db"))}}),
  ai:()=>({ai:{launch_mode:$("#i-launch").checked,min_score:num("#i-min")}}),
- aiconn:()=>({ai:{backend:aiBackend,api_model:val("#ai-model")}}),
+ aiconn:()=>{
+  const aiObj={backend:aiBackend};
+  const p=val("#ai-kprov")==="anthropic"?"api":val("#ai-kprov");
+  const chosen=(val("#ai-model-custom")||"").trim()||val("#ai-model");
+  const fieldMap={api:"api_model",gemini:"gemini_model",openai:"openai_model",grok:"grok_model",openrouter:"openrouter_model",custom:"custom_model"};
+  if(fieldMap[p]&&chosen)aiObj[fieldMap[p]]=chosen;
+  if($("#ai-base-url"))aiObj.custom_base_url=val("#ai-base-url").trim()||"https://api.openai.com/v1";
+  return {ai:aiObj};
+ },
  niche:()=>({niche:{default:val("#n-def")}}),
  watermark:()=>({watermark:{enabled:$("#wm-on").checked,text:val("#wm-text").trim(),youtube_text:val("#wm-yt").trim(),instagram_text:val("#wm-ig").trim(),style:wmStyle,opacity:Math.round(Number(val("#wm-op"))*100)/100,size:wmSize}})};
 document.querySelectorAll("#cp button[data-save]").forEach(b=>b.onclick=async()=>{
@@ -481,26 +514,71 @@ document.querySelectorAll("#cp button[data-save]").forEach(b=>b.onclick=async()=
  try{const r=await post("/api/settings",payloads[k]());msg("#m-"+k,r.message+((r.notes||[]).length?" ("+r.notes.join("; ")+")":""),r.restart_needed&&r.restart_needed.length?"warn":"ok");await loadSettings();if(k==="niche")await loadNiches();if(k==="aiconn")await loadAi()}
  catch(e){msg("#m-"+k,e.message,"bad")}finally{b.disabled=false}});
 
-// ---------- AI connection (write-only key, backend, model, test)
+// ---------- AI connection (multi-provider write-only keys, backend, model, test)
+const AI_MODELS={
+ gemini:[["gemini-3.5-flash-lite","Gemini 3.5 Flash Lite (recommended)"],["gemini-2.5-pro","Gemini 2.5 Pro"],["gemini-2.5-flash","Gemini 2.5 Flash"],["gemini-2.0-flash","Gemini 2.0 Flash"]],
+ openai:[["gpt-4.1-mini","GPT-4.1 Mini (fast)"],["gpt-4.1","GPT-4.1"],["gpt-4o-mini","GPT-4o Mini"],["gpt-4o","GPT-4o"],["o4-mini","o4-mini"]],
+ grok:[["grok-3-mini","Grok 3 Mini (fast)"],["grok-3","Grok 3"],["grok-2-vision-1212","Grok 2 Vision"]],
+ openrouter:[["google/gemini-2.5-flash","Google: Gemini 2.5 Flash"],["google/gemini-2.5-pro","Google: Gemini 2.5 Pro"],["openai/gpt-4.1-mini","OpenAI: GPT-4.1 Mini"],["openai/gpt-4o","OpenAI: GPT-4o"],["x-ai/grok-3-mini","xAI: Grok 3 Mini"],["anthropic/claude-sonnet-4","Anthropic: Claude Sonnet 4"],["meta-llama/llama-4-scout","Meta: Llama 4 Scout"]],
+ custom:[["default","Default model"],["gpt-4o-mini","gpt-4o-mini"],["llama3.2-vision","llama3.2-vision"],["qwen2.5-vl","qwen2.5-vl"]],
+ api:[["claude-opus-5-5","Opus 5.5 (recommended)"],["claude-sonnet-5-5","Sonnet 5.5"],["claude-haiku-5-5","Haiku 5.5"]]
+};
+const AI_KEY_HINTS={
+ gemini:"Paste Gemini key (from aistudio.google.com)",
+ openai:"Paste OpenAI key (sk-...)",
+ grok:"Paste Grok / xAI key (xai-...)",
+ openrouter:"Paste OpenRouter key (sk-or-...)",
+ custom:"Paste Openomine / Custom API key",
+ anthropic:"Paste Anthropic key (sk-ant-...)"
+};
+function provToBackend(p){return p==="anthropic"?"api":p}
+function backendToProv(b){return b==="api"?"anthropic":b}
+function syncAiModelUi(b){
+ const pKey=provToBackend(b);
+ const list=AI_MODELS[pKey]||AI_MODELS.gemini;
+ const sel=$("#ai-model");if(!sel)return;
+ sel.replaceChildren();
+ for(const [v,lbl] of list){const o=document.createElement("option");o.value=v;o.textContent=lbl;sel.append(o)}
+ const s=S&&S.settings&&S.settings.ai||{};
+ const fieldMap={api:"api_model",gemini:"gemini_model",openai:"openai_model",grok:"grok_model",openrouter:"openrouter_model",custom:"custom_model"};
+ const cur=s[fieldMap[pKey]]||list[0][0];
+ if([...sel.options].some(o=>o.value===cur)){sel.value=cur;if($("#ai-model-custom"))$("#ai-model-custom").value=""}
+ else{if($("#ai-model-custom"))$("#ai-model-custom").value=cur}
+ const lbl=$("#ai-model-lbl");if(lbl)lbl.textContent="Model preset ("+(pKey==="api"?"Anthropic":pKey)+")";
+ if($("#ai-base-wrap"))$("#ai-base-wrap").hidden=(pKey!=="custom");
+ const ksel=$("#ai-kprov");if(ksel&&[...ksel.options].some(o=>o.value===backendToProv(pKey)))ksel.value=backendToProv(pKey);
+ refreshKeyState();
+}
+function refreshKeyState(){
+ const kp=val("#ai-kprov")||"gemini";
+ const pb=provToBackend(kp);
+ const info=(AI&&AI.providers&&AI.providers[pb])||{};
+ $("#ai-krm").hidden=!info.key_stored;
+ $("#ai-key").placeholder=info.key_stored?"Paste a new key to replace it":(AI_KEY_HINTS[kp]||"Paste API key...");
+ $("#ai-key-lbl").textContent=(info.label||kp)+" API key"+(info.key_stored?" (saved)":info.key_from_env?" (from env var)":"");
+}
 async function loadAi(){const d=await j("/api/ai");AI=d;renderAi()}
 function renderAi(){const d=AI;if(!d)return;
- const where=d.backend==="api"?"Anthropic API ("+d.api_model+")":d.backend==="cli"?"Claude Code on this computer":"nothing yet";
- let t="Using: "+where+". ";
- t+=d.key_stored?"An API key is saved.":d.key_from_env?"A key is set in the ANTHROPIC_API_KEY environment variable (read only).":"No API key saved.";
- if(d.backend_setting!=="api")t+=d.cli_found?" Claude Code was found.":" Claude Code was not found.";
- if(!d.ready)t+=" Not ready: "+(d.backend==="none"?"add an API key below, or install Claude Code and sign in with `claude`.":d.backend==="api"?"paste an API key below.":"install Claude Code and sign in with `claude`, or switch to API key.");
+ const pMap=d.providers||{};
+ const actInfo=pMap[d.backend];
+ const where=actInfo?(actInfo.label+" ("+(actInfo.model||d.model)+")"):d.backend==="cli"?"Claude Code on this computer":"nothing yet";
+ const readyList=Object.values(pMap).filter(p=>p.configured).map(p=>p.label).join(", ")||"none";
+ let t="Active: "+where+". Configured keys: "+readyList+".";
+ if(!d.ready)t+=" Not ready: add an API key below for your selected provider.";
  $("#ai-state").textContent=t;
- $("#ai-krm").hidden=!d.key_stored;$("#ai-key").placeholder=d.key_stored?"Paste a new key to replace it":"Paste key (sk-ant-...)"}
-$("#ai-backend").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;aiBackend=b.dataset.v;setSeg("#ai-backend",aiBackend)});
+ refreshKeyState();
+}
+$("#ai-kprov").addEventListener("change",()=>syncAiModelUi(provToBackend(val("#ai-kprov"))));
+$("#ai-backend").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;aiBackend=b.dataset.v;setSeg("#ai-backend",aiBackend);if(!["auto","cli"].includes(aiBackend))syncAiModelUi(aiBackend)});
 $("#ai-backend").addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;const bs=[...$("#ai-backend").querySelectorAll("button")],i=bs.indexOf(document.activeElement);if(i<0)return;e.preventDefault();
- const n=bs[(i+(e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1)+bs.length)%bs.length];aiBackend=n.dataset.v;setSeg("#ai-backend",aiBackend);n.focus()});
-$("#ai-kform").onsubmit=async e=>{e.preventDefault();const b=$("#ai-kbtn"),v=val("#ai-key").trim();if(!v){msg("#ai-kmsg","Paste the key first.","bad");return}
+ const n=bs[(i+(e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1)+bs.length)%bs.length];aiBackend=n.dataset.v;setSeg("#ai-backend",aiBackend);if(!["auto","cli"].includes(aiBackend))syncAiModelUi(aiBackend);n.focus()});
+$("#ai-kform").onsubmit=async e=>{e.preventDefault();const b=$("#ai-kbtn"),v=val("#ai-key").trim(),kp=val("#ai-kprov")||"gemini";if(!v){msg("#ai-kmsg","Paste the key first.","bad");return}
  b.disabled=true;msg("#ai-kmsg","Saving...");
- try{await post("/api/keys/anthropic",{value:v});$("#ai-key").value="";msg("#ai-kmsg","Saved. The key is stored and will not be shown again.","ok");await loadAi()}catch(err){msg("#ai-kmsg",err.message,"bad")}finally{b.disabled=false}};
-$("#ai-krm").onclick=async()=>{if(!confirm("Remove the stored Anthropic API key?"))return;
- try{await post("/api/keys/anthropic/remove",{});msg("#ai-kmsg","Removed.","ok");await loadAi()}catch(err){msg("#ai-kmsg",err.message,"bad")}};
-$("#ai-test").onclick=async()=>{const b=$("#ai-test");b.disabled=true;msg("#ai-tmsg","Saving your choices and asking Claude (about 10 seconds)...");
- try{await post("/api/settings",payloads.aiconn());await loadSettings();await loadAi();const r=await post("/api/ai/test",{});msg("#ai-tmsg","It works: "+(r.backend==="api"?"Anthropic API, "+r.model:"Claude Code, "+r.model),"ok")}
+ try{await post("/api/keys/"+kp,{value:v});$("#ai-key").value="";msg("#ai-kmsg","Saved "+kp+" key securely.","ok");await loadAi()}catch(err){msg("#ai-kmsg",err.message,"bad")}finally{b.disabled=false}};
+$("#ai-krm").onclick=async()=>{const kp=val("#ai-kprov")||"gemini";if(!confirm("Remove the stored "+kp+" API key?"))return;
+ try{await post("/api/keys/"+kp+"/remove",{});msg("#ai-kmsg","Removed.","ok");await loadAi()}catch(err){msg("#ai-kmsg",err.message,"bad")}};
+$("#ai-test").onclick=async()=>{const b=$("#ai-test");b.disabled=true;msg("#ai-tmsg","Saving your choices and testing AI...");
+ try{await post("/api/settings",payloads.aiconn());await loadSettings();await loadAi();const r=await post("/api/ai/test",{});msg("#ai-tmsg","It works: "+r.backend+" ("+r.model+")","ok")}
  catch(err){msg("#ai-tmsg",err.message,"bad")}finally{b.disabled=false}};
 
 // ---------- streams

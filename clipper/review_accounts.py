@@ -102,18 +102,18 @@ def post_key(h, name: str, payload: dict, remove: bool):
 
 
 def get_ai(h):
-    """Settings > AI status: whether a key is stored and which backend is active. Never contains the key."""
+    """Settings > AI status: whether keys are stored and which backend is active. Never contains any key."""
     from . import ai
     st = ai.status(h.cfg)
     h._json({"ok": True, **{k: st[k] for k in ("configured", "key_stored", "key_from_env", "backend_setting", "backend", "cli_found",
-                                               "ready", "model", "api_model", "enabled")}})
+                                               "ready", "model", "api_model", "gemini_model", "custom_base_url", "providers", "enabled")}})
 
 
 def post_ai_test(h):
     """POST /api/ai/test: one tiny real call with the active backend ("Test AI" button). Errors are scrubbed."""
     from . import ai
     cfg = h.cfg
-    secrets.prime([ai.KEY_SECRET])
+    secrets.prime([info["secret"] for info in ai.PROVIDER_INFO.values()])
     try:
         res = ai.check_connection(cfg)
     except Exception as e:  # noqa: BLE001
