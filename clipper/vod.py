@@ -564,14 +564,22 @@ def _streamlink_bin() -> str:
     return sl
 
 
+def _ytdlp_bin() -> str | None:
+    return find_bin("yt-dlp")
+
+
 def _youtube_stream_kind(url: str) -> tuple[str, dict]:
-    """('hls', {}) when streamlink offers HLS for this video, else ('http', {url, headers}) for the best progressive
-    stream (YouTube serves finished videos as 360p progressive MP4 to streamlink)."""
+    """('hls', {}) when streamlink offers HLS for this video, ('http', {url, headers}) for progressive streams,
+    or ('ytdlp', {url}) fallback when streamlink reports no stream / protected video."""
     r = subprocess.run([_streamlink_bin(), "--json", url], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, **popen_kwargs(low=False))
     data = json.loads(r.stdout or "{}")
     streams = data.get("streams") or {}
     if not streams:
-        raise RuntimeError(f"streamlink found no stream: {data.get('error', 'unknown error')[:200]}")
+        err = data.get("error", "unknown error")[:200]
+        if _ytdlp_bin():
+            log.info("streamlink found no stream for YouTube URL (%s); falling back to yt-dlp", err)
+            return "ytdlp", {"url": url, "sl_error": err}
+        raise RuntimeError(f"streamlink found no stream: {err}")
     if any(str(v.get("type", "")).startswith("hls") for v in streams.values()):
         return "hls", {}
     best = streams.get("best") or next(iter(streams.values()))
@@ -617,6 +625,58 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
 
     how = "streamlink range"
     dl_start = start
+    if kind == "ytdlp":
+        ytdlp = _ytdlp_bin()
+        if not ytdlp:
+            raise RuntimeError(f"streamlink found no stream ({http.get('sl_error')}) and yt-dlp is not installed")
+        how = "yt-dlp fallback (YouTube)"
+        tmp_mp4 = workdir / "ytdlp_src.mp4"
+        tmp_mp4.unlink(missing_ok=True)
+        ff_dir = str(Path(ffmpeg).parent) if Path(ffmpeg).is_file() else ""
+        cmd = [
+            ytdlp, "--no-playlist", "--no-warnings",
+            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+            "--merge-output-format", "mp4",
+            "-o", str(tmp_mp4),
+        ]
+        if ff_dir:
+            cmd += ["--ffmpeg-location", ff_dir]
+        if start > 0 or (end and end > 0):
+            cmd += ["--download-sections", f"*{start:.0f}-{end:.0f}"]
+        cmd.append(meta["url"])
+        rc = _run(cmd, ctl, logf, tmp_mp4, span, prog(span), timeout=_opt(cfg, "download_timeout", 4 * 3600))
+        if rc != 0 or not tmp_mp4.exists():
+            # Fallback: retry without --download-sections, then trim with ffmpeg
+            tmp_mp4.unlink(missing_ok=True)
+            cmd_full = [
+                ytdlp, "--no-playlist", "--no-warnings",
+                "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+                "--merge-output-format", "mp4",
+                "-o", str(tmp_mp4),
+            ]
+            if ff_dir:
+                cmd_full += ["--ffmpeg-location", ff_dir]
+            cmd_full.append(meta["url"])
+            rc = _run(cmd_full, ctl, logf, tmp_mp4, end or span, prog(end or span), timeout=_opt(cfg, "download_timeout", 4 * 3600))
+            if rc != 0 or not tmp_mp4.exists():
+                raise RuntimeError(f"yt-dlp download failed: {_tail(logf)}")
+        # Remux/trim into mpegts for downstream pipeline
+        conv = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+        if start > 0 and (end or 0) > start:
+            probe_d = _probe_duration(tmp_mp4) or 0
+            if probe_d > span * 1.25:
+                conv += ["-ss", f"{start:.2f}", "-t", f"{span:.2f}"]
+        conv += ["-i", str(tmp_mp4), "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts", str(out)]
+        r = subprocess.run(low_priority_cmd(conv), capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+        if r.returncode != 0 or not out.exists():
+            # Retry transcoding/remux without h264_mp4toannexb (e.g. vp9/av1 sources)
+            conv2 = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(tmp_mp4), "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-f", "mpegts", str(out)]
+            r2 = subprocess.run(low_priority_cmd(conv2), capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+            if r2.returncode != 0 or not out.exists():
+                tmp_mp4.unlink(missing_ok=True)
+                raise RuntimeError(f"yt-dlp remux failed: {(r2.stderr or r.stderr)[-300:]}")
+        tmp_mp4.unlink(missing_ok=True)
+        return {"file": out, "dl_start": start, "dl_dur": _probe_duration(out) or span, "how": how}
     if kind == "http":
         how = "ffmpeg range (YouTube progressive 360p)"
         hdr = "".join(f"{k}: {v}\r\n" for k, v in (http.get("headers") or {}).items())
