@@ -622,7 +622,7 @@ def _run_openai_compat(cfg, backend: str, prompt: str, image: Path | None = None
         "User-Agent": "operator-clipper/1.0",
     }
     if backend == "openrouter":
-        headers["HTTP-Referer"] = "https://github.com/theoperatorlogs/operator-clipper"
+        headers["HTTP-Referer"] = "https://github.com/ahmedmohammed8694/Instagram-automation"
         headers["X-Title"] = "Operator Clipper"
 
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
