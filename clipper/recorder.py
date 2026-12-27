@@ -238,7 +238,7 @@ class Recorder:
             return
         cmd = [
             ytdlp, "--no-playlist", "--no-warnings", "-q",
-            "-f", "best[height<=720]/best",
+            "-f", "b[height<=720]/bv*[height<=720]+ba/b",
             "-o", "-",
             self.src.record_url,
         ]
@@ -264,6 +264,9 @@ class Recorder:
             except subprocess.TimeoutExpired:
                 p.kill()
         self.log.info("yt-dlp exited (code %s)", p.returncode)
+        if p.returncode != 0 and self.current_session() is None and not self.stop.is_set():
+            self.log.info("yt-dlp fallback failed; backing off 300s before retrying %s", self.src.record_url)
+            self.stop.wait(300)
 
     def _log_stderr(self, p, label: str = "streamlink"):
         for raw in iter(p.stderr.readline, b""):

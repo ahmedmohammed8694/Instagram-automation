@@ -296,6 +296,8 @@ class Handler(BaseHTTPRequestHandler):
                 return review_accounts.get_accounts(self)
             if path == "/api/ai":
                 return review_accounts.get_ai(self)
+            if path == "/api/storage":
+                return self._get_storage()
             if path == "/api/setup":
                 return review_accounts.get_setup(self)
             if path == "/api/diagnostics":
@@ -444,6 +446,82 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     # -------- POST
+    def _storage_info(self) -> dict:
+        import os
+        targets = {"sessions": "Live recordings", "vods": "Downloaded VODs", "clips": "Saved clips"}
+        out = {}
+        total_b = 0
+        for name, label in targets.items():
+            d = self.cfg.data_dir / name
+            size = 0
+            count = 0
+            if d.exists():
+                for root, _dirs, files in os.walk(d):
+                    for fn in files:
+                        fp = Path(root) / fn
+                        try:
+                            size += fp.stat().st_size
+                            count += 1
+                        except OSError:
+                            pass
+            total_b += size
+            out[name] = {"label": label, "bytes": size, "mb": round(size / (1024 * 1024), 1), "files": count}
+        return {"folders": out, "total_bytes": total_b, "total_mb": round(total_b / (1024 * 1024), 1)}
+
+    def _get_storage(self):
+        return self._json({"ok": True, **self._storage_info()})
+
+    def _post_storage_clear(self, payload: dict):
+        import shutil
+        allowed = ("sessions", "vods", "clips")
+        raw = payload.get("targets") if isinstance(payload, dict) else None
+        if not isinstance(raw, list) or not raw:
+            targets = list(allowed)
+        else:
+            targets = [t for t in raw if t in allowed]
+        if not targets:
+            return self._err(400, "select at least one folder to clear")
+        freed = 0
+        deleted = 0
+        skipped = 0
+        for name in targets:
+            d = self.cfg.data_dir / name
+            if not d.exists():
+                continue
+            for item in list(d.iterdir()):
+                if item.is_file() or item.is_symlink():
+                    try:
+                        sz = item.stat().st_size
+                        item.unlink()
+                        freed += sz
+                        deleted += 1
+                    except OSError:
+                        skipped += 1
+                elif item.is_dir():
+                    for sub in sorted(item.rglob("*"), reverse=True):
+                        try:
+                            if sub.is_file() or sub.is_symlink():
+                                sz = sub.stat().st_size
+                                sub.unlink()
+                                freed += sz
+                                deleted += 1
+                            elif sub.is_dir():
+                                sub.rmdir()
+                        except OSError:
+                            skipped += 1
+                    try:
+                        shutil.rmtree(item)
+                    except OSError:
+                        pass
+        return self._json({
+            "ok": True,
+            "cleared": targets,
+            "freed_mb": round(freed / (1024 * 1024), 1),
+            "deleted_files": deleted,
+            "skipped_files": skipped,
+            "storage": self._storage_info(),
+        })
+
     def _origin_ok(self) -> bool:
         origin = self.headers.get("Origin")
         if origin is None:
@@ -495,6 +573,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._post_vod_cancel(mv.group(1))
             if route == "/api/ai/test":
                 return review_accounts.post_ai_test(self)
+            if route == "/api/storage/clear":
+                return self._post_storage_clear(payload)
             if route == "/api/google/client-secret":
                 return review_accounts.post_client_secret(self, payload)
             if route == "/api/meta/connect":

@@ -164,6 +164,7 @@ HTML = r"""
 <a href="#settings/ai" data-sec="ai"><b>AI</b><small>Clip picking and the playbook</small></a>
 <a href="#settings/niches" data-sec="niches"><b>Niches</b><small>What each kind of clipping knows</small></a>
 <a href="#settings/trends" data-sec="trends"><b>Trends</b><small>What is winning right now</small></a>
+<a href="#settings/storage" data-sec="storage"><b>Storage</b><small>Clear saved videos &amp; free disk</small></a>
 </nav>
 <div class="cp-main">
 <section class="csec" id="s-accounts" data-sec="accounts" aria-labelledby="h-accounts"><header class="cs-h"><h2 id="h-accounts">Accounts</h2><p class="cs-d">YouTube and Instagram connections<span class="cs-live" id="ac-sum"></span></p></header><div class="cbody">
@@ -390,6 +391,23 @@ HTML = r"""
   <div class="help" id="tr-ig"></div>
  </div>
 </div></section>
+
+<section class="csec" id="s-storage" data-sec="storage" aria-labelledby="h-storage"><header class="cs-h"><h2 id="h-storage">Storage</h2><p class="cs-d">Clear saved videos to free disk space</p></header><div class="cbody">
+ <div class="sub"><h3>Saved video data</h3>
+  <div class="help" id="st-total">Checking disk usage...</div>
+  <div class="cgrid" style="grid-template-columns:1fr;gap:10px;margin:10px 0">
+   <label class="chk"><input type="checkbox" id="st-sessions" checked> Live stream recordings (<code>data/sessions</code>) — <b id="st-sessions-sz">...</b></label>
+   <label class="chk"><input type="checkbox" id="st-vods" checked> Downloaded VODs (<code>data/vods</code>) — <b id="st-vods-sz">...</b></label>
+   <label class="chk"><input type="checkbox" id="st-clips"> Rendered clips (<code>data/clips</code>) — <b id="st-clips-sz">...</b></label>
+  </div>
+  <div class="csave">
+   <button type="button" class="cbtn dng" id="st-clear">Clear selected videos</button>
+   <button type="button" class="cbtn sec" id="st-refresh">Refresh sizes</button>
+   <span class="cmsg" id="st-msg"></span>
+  </div>
+  <div class="help">Safe: never deletes your connected YouTube/Instagram accounts, API keys, settings, streams, or playbooks. Locked files from an active recording are skipped automatically.</div>
+ </div>
+</div></section>
 </div>
 </section>
 """
@@ -408,7 +426,7 @@ function show(on){document.body.classList.toggle("cp",on);$("#gear").classList.t
 function stopTimers(){clearTimeout(trTimer);clearTimeout(vodTimer);clearInterval(liveTimer);vodTimer=liveTimer=null}
 function startTimers(){stopTimers();liveTimer=setInterval(()=>{if(!document.body.classList.contains("cp"))return;loadStreams(true).catch(()=>{});loadAccounts().catch(()=>{})},15000);loadVod()}
 $("#gear").onclick=()=>{if(document.body.classList.contains("cp")){history.replaceState(null,"","#"+(typeof cur!=="undefined"?cur:"pending"));show(false)}else{location.hash="settings/"+curSec}};
-const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound"};
+const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
 let curSec="accounts";
 function selectSec(id){if(!SECS.includes(id))id="accounts";curSec=id;
  document.querySelectorAll("#cp .csec").forEach(x=>x.classList.toggle("on",x.dataset.sec===id));
@@ -435,7 +453,7 @@ function route(){const h=location.hash;
  if(was&&id!==prev)window.scrollTo(0,0)}
 window.addEventListener("hashchange",route);
 
-async function loadAll(){await loadNiches().catch(e=>toast(e.message,true));await Promise.all([loadAccounts(),loadSettings(),loadAi(),loadStreams(),loadPlaybook(),loadTrends()].map(p=>p.catch(e=>toast(e.message,true))))}
+async function loadAll(){await loadNiches().catch(e=>toast(e.message,true));await Promise.all([loadAccounts(),loadSettings(),loadAi(),loadStreams(),loadPlaybook(),loadTrends(),loadStorage()].map(p=>p.catch(e=>toast(e.message,true))))}
 
 // ---------- settings sections
 function mark(id,path){const el=$(id);if(!el)return;const f=el.closest(".fld");if(!f)return;
@@ -815,6 +833,22 @@ $("#tr-kform").onsubmit=async e=>{e.preventDefault();const b=$("#tr-kbtn"),v=val
  catch(err){msg("#tr-kmsg",err.message,"bad")}finally{$("#tr-key").value="";b.disabled=false}};
 $("#tr-krm").onclick=async()=>{if(!confirm("Remove the stored YouTube API key?"))return;
  try{await post("/api/keys/youtube_api/remove",{});msg("#tr-kmsg","Removed.","ok");await loadTrends()}catch(err){msg("#tr-kmsg",err.message,"bad")}};
+// ---------- storage / clear saved videos
+function fmtSize(mb){const n=Number(mb)||0;return n>=1024?(n/1024).toFixed(2)+" GB":n.toFixed(1)+" MB"}
+function renderStorage(d){if(!d||!d.folders)return;
+ $("#st-total").textContent="Total video data: "+fmtSize(d.total_mb);
+ for(const k of ["sessions","vods","clips"]){const f=d.folders[k]||{mb:0,files:0};const el=$("#st-"+k+"-sz");if(el)el.textContent=fmtSize(f.mb)+" ("+f.files+" files)"}}
+async function loadStorage(){try{const d=await j("/api/storage");renderStorage(d)}catch(e){msg("#st-msg",e.message,"bad")}}
+$("#st-refresh").onclick=()=>{msg("#st-msg","Refreshing...");loadStorage().then(()=>msg("#st-msg",""))};
+$("#st-clear").onclick=async()=>{
+ const targets=["sessions","vods","clips"].filter(k=>$("#st-"+k)&&$("#st-"+k).checked);
+ if(!targets.length){msg("#st-msg","Select at least one folder to clear.","bad");return}
+ if(!confirm("Delete saved video files in: "+targets.join(", ")+"?\n\nYour accounts, keys, settings, and streams will NOT be touched."))return;
+ const b=$("#st-clear");b.disabled=true;msg("#st-msg","Clearing...");
+ try{const r=await post("/api/storage/clear",{targets});renderStorage(r.storage);
+  msg("#st-msg","Cleared "+fmtSize(r.freed_mb)+" ("+r.deleted_files+" files"+(r.skipped_files?", "+r.skipped_files+" locked/skipped":"")+").","ok");
+  toast("Freed "+fmtSize(r.freed_mb))}
+ catch(e){msg("#st-msg",e.message,"bad")}finally{b.disabled=false}};
 // ---------- accounts (every string from the server goes in with textContent: names, handles, errors are untrusted)
 const PLN={youtube:"YouTube",instagram:"Instagram"};
 const TZS=["America/New_York","America/Chicago","America/Denver","America/Los_Angeles","America/Toronto","America/Sao_Paulo","Europe/London","Europe/Paris","Europe/Berlin","Asia/Kolkata","Asia/Dubai","Asia/Singapore","Asia/Tokyo","Australia/Sydney","UTC"];

@@ -1,0 +1,35 @@
+{
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/.git/subtree-cache/**": true,
+    "**/data/**": true,
+    "**/.venv/**": true,
+    "**/node_modules/**": true,
+    "**/models/**": true,
+    "**/tools/**": true,
+    "**/__pycache__/**": true,
+    "**/.wrangler/**": true
+  },
+  "search.exclude": {
+    "**/data": true,
+    "**/.venv": true,
+    "**/node_modules": true,
+    "**/models": true,
+    "**/tools": true,
+    "**/__pycache__": true,
+    "**/.wrangler": true
+  },
+  "files.exclude": {
+    "**/__pycache__": true
+  },
+  "python.analysis.exclude": [
+    "**/data/**",
+    "**/.venv/**",
+    "**/cloudflare-dashboard/node_modules/**",
+    "**/models/**",
+    "**/tools/**"
+  ],
+  "git.ignoredRepositories": [
+    "cloudflare-dashboard"
+  ]
+}
