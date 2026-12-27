@@ -52,17 +52,20 @@ class BaseChat(threading.Thread):
         backoff = 2.0
         while not self.stop_evt.is_set():
             t0 = time.time()
+            rate_limited = False
             try:
                 self._session()
             except Exception as e:
+                rate_limited = "429" in str(e)
                 # a stream removed on purpose closes its socket: not worth a warning
                 (self.log.debug if self.stop_evt.is_set() else self.log.warning)("chat connection error: %s", e)
             if self.stop_evt.is_set():
                 break
             if time.time() - t0 > 60:
                 backoff = 2.0
-            self.log.info("chat reconnecting in %.0fs", backoff)
-            self.stop_evt.wait(backoff)
+            wait_s = max(backoff, 300.0) if rate_limited else backoff
+            self.log.info("chat reconnecting in %.0fs", wait_s)
+            self.stop_evt.wait(wait_s)
             backoff = min(backoff * 2, 60.0)
         self._close_file()
 

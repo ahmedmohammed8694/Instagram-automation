@@ -137,6 +137,7 @@ class Recorder:
         self._sl: subprocess.Popen | None = None
         self._ff: subprocess.Popen | None = None
         self._last_prune = 0.0
+        self._saw_protected = False
 
     def start(self):
         self.thread.start()
@@ -190,6 +191,7 @@ class Recorder:
             self.log.error("streamlink not found")
             self.stop.wait(30)
             return
+        self._saw_protected = False
         cmd = [sl_bin, "--loglevel", "info"]
         if self.rc.low_latency and self.src.platform == "twitch":
             cmd.append("--twitch-low-latency")
@@ -212,18 +214,64 @@ class Recorder:
                     sl.wait(5)
                 except subprocess.TimeoutExpired:
                     sl.kill()
+            elif self._saw_protected and self.current_session() is None and sl.poll() is None:
+                self.log.info("streamlink hit protected video; stopping streamlink to try yt-dlp fallback")
+                sl.terminate()
+                try:
+                    sl.wait(5)
+                except subprocess.TimeoutExpired:
+                    sl.kill()
+                break
         if sl.poll() is None:
             try:
                 sl.wait(10)
             except subprocess.TimeoutExpired:
                 sl.kill()
         self.log.info("streamlink exited (code %s)", sl.returncode)
+        if self._saw_protected and not self.stop.is_set() and self.src.platform == "youtube":
+            self._run_ytdlp_fallback()
 
-    def _log_stderr(self, p):
+    def _run_ytdlp_fallback(self):
+        ytdlp = find_bin("yt-dlp")
+        if not ytdlp:
+            self.log.warning("yt-dlp not found; cannot record protected YouTube stream")
+            return
+        cmd = [
+            ytdlp, "--no-playlist", "--no-warnings", "-q",
+            "-f", "best[height<=720]/best",
+            "-o", "-",
+            self.src.record_url,
+        ]
+        self.log.info("trying yt-dlp live/VOD fallback for %s", self.src.record_url)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             bufsize=0, **popen_kwargs(low=False, new_group=True))
+        self._sl = p
+        _register(p)
+        threading.Thread(target=self._log_stderr, args=(p, "yt-dlp"), daemon=True).start()
+        pump = threading.Thread(target=self._pump, args=(p,), daemon=True, name=f"pump-ytdlp-{self.channel}")
+        pump.start()
+        while pump.is_alive():
+            pump.join(1.0)
+            if self.stop.is_set() and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        if p.poll() is None:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        self.log.info("yt-dlp exited (code %s)", p.returncode)
+
+    def _log_stderr(self, p, label: str = "streamlink"):
         for raw in iter(p.stderr.readline, b""):
             line = raw.decode("utf-8", "replace").rstrip()
             if line:
-                self.log.info("streamlink: %s", line)
+                if label == "streamlink" and "does not support protected videos" in line.lower():
+                    self._saw_protected = True
+                self.log.info("%s: %s", label, line)
 
     def _pump(self, sl: subprocess.Popen):
         first = sl.stdout.read(65536)
