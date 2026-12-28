@@ -642,10 +642,17 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
         if ff_dir:
             cmd += ["--ffmpeg-location", ff_dir]
         if start > 0 or (end and end > 0):
+            total_dur = float(meta.get("duration") or 0)
+            is_subrange = (start > 1.0) or (total_dur > 0 and end > 0 and end < total_dur - 10.0)
+        else:
+            is_subrange = False
+        if is_subrange:
             cmd += ["--download-sections", f"*{start:.0f}-{end:.0f}"]
         cmd.append(meta["url"])
         rc = _run(cmd, ctl, logf, tmp_mp4, span, prog(span), timeout=_opt(cfg, "download_timeout", 4 * 3600))
-        if rc != 0 or not tmp_mp4.exists():
+        probe_after = _probe_duration(tmp_mp4) if (rc == 0 and tmp_mp4.exists()) else 0.0
+        too_short = (span > 60.0 and probe_after < max(15.0, span * 0.1))
+        if (rc != 0 or not tmp_mp4.exists() or too_short) and is_subrange:
             # Fallback: retry without --download-sections, then trim with ffmpeg
             tmp_mp4.unlink(missing_ok=True)
             cmd_full = [
@@ -658,8 +665,19 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
                 cmd_full += ["--ffmpeg-location", ff_dir]
             cmd_full.append(meta["url"])
             rc = _run(cmd_full, ctl, logf, tmp_mp4, end or span, prog(end or span), timeout=_opt(cfg, "download_timeout", 4 * 3600))
-            if rc != 0 or not tmp_mp4.exists():
-                raise RuntimeError(f"yt-dlp download failed: {_tail(logf)}")
+            probe_after = _probe_duration(tmp_mp4) if (rc == 0 and tmp_mp4.exists()) else 0.0
+            too_short = (span > 60.0 and probe_after < max(15.0, span * 0.1))
+        if rc != 0 or not tmp_mp4.exists():
+            raise RuntimeError(f"yt-dlp download failed: {_tail(logf)}")
+        if too_short:
+            tail_txt = _tail(logf)
+            tmp_mp4.unlink(missing_ok=True)
+            if "post_live" in tail_txt.lower() or "post-live" in tail_txt.lower() or "being processed by youtube" in tail_txt.lower():
+                raise RuntimeError(
+                    f"YouTube is still processing this ended livestream (only {probe_after:.0f}s of {span:.0f}s was downloadable). "
+                    "Wait until YouTube finishes processing the VOD, then retry."
+                )
+            raise RuntimeError(f"yt-dlp returned only {probe_after:.0f}s of a {span:.0f}s video: {tail_txt}")
         # Remux/trim into mpegts for downstream pipeline
         conv = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         if start > 0 and (end or 0) > start:
