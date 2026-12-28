@@ -399,6 +399,7 @@ HTML = r"""
    <label class="chk"><input type="checkbox" id="st-sessions" checked> Live stream recordings (<code>data/sessions</code>) — <b id="st-sessions-sz">...</b></label>
    <label class="chk"><input type="checkbox" id="st-vods" checked> Downloaded VODs (<code>data/vods</code>) — <b id="st-vods-sz">...</b></label>
    <label class="chk"><input type="checkbox" id="st-clips"> Rendered clips (<code>data/clips</code>) — <b id="st-clips-sz">...</b></label>
+   <label class="chk"><input type="checkbox" id="st-db"> Clip list history (<code>clips.sqlite</code> cards in Up next / Posted / Rejected) — <b id="st-db-sz">...</b></label>
   </div>
   <div class="csave">
    <button type="button" class="cbtn dng" id="st-clear">Clear selected videos</button>
@@ -836,18 +837,21 @@ $("#tr-krm").onclick=async()=>{if(!confirm("Remove the stored YouTube API key?")
 // ---------- storage / clear saved videos
 function fmtSize(mb){const n=Number(mb)||0;return n>=1024?(n/1024).toFixed(2)+" GB":n.toFixed(1)+" MB"}
 function renderStorage(d){if(!d||!d.folders)return;
- $("#st-total").textContent="Total video data: "+fmtSize(d.total_mb);
- for(const k of ["sessions","vods","clips"]){const f=d.folders[k]||{mb:0,files:0};const el=$("#st-"+k+"-sz");if(el)el.textContent=fmtSize(f.mb)+" ("+f.files+" files)"}}
+ $("#st-total").textContent="Total video data: "+fmtSize(d.total_mb)+" · "+(d.clip_rows||0)+" clip card(s) in database";
+ for(const k of ["sessions","vods","clips"]){const f=d.folders[k]||{mb:0,files:0};const el=$("#st-"+k+"-sz");if(el)el.textContent=fmtSize(f.mb)+" ("+f.files+" files)"}
+ const dbEl=$("#st-db-sz");if(dbEl)dbEl.textContent=(d.clip_rows||0)+" row(s)"}
 async function loadStorage(){try{const d=await j("/api/storage");renderStorage(d)}catch(e){msg("#st-msg",e.message,"bad")}}
 $("#st-refresh").onclick=()=>{msg("#st-msg","Refreshing...");loadStorage().then(()=>msg("#st-msg",""))};
 $("#st-clear").onclick=async()=>{
- const targets=["sessions","vods","clips"].filter(k=>$("#st-"+k)&&$("#st-"+k).checked);
- if(!targets.length){msg("#st-msg","Select at least one folder to clear.","bad");return}
- if(!confirm("Delete saved video files in: "+targets.join(", ")+"?\n\nYour accounts, keys, settings, and streams will NOT be touched."))return;
+ const targets=["sessions","vods","clips","db"].filter(k=>$("#st-"+k)&&$("#st-"+k).checked);
+ if(!targets.length){msg("#st-msg","Select at least one item to clear.","bad");return}
+ if(!confirm("Clear selected data: "+targets.join(", ")+"?\n\nYour accounts, keys, settings, and streams will NOT be touched."))return;
  const b=$("#st-clear");b.disabled=true;msg("#st-msg","Clearing...");
  try{const r=await post("/api/storage/clear",{targets});renderStorage(r.storage);
-  msg("#st-msg","Cleared "+fmtSize(r.freed_mb)+" ("+r.deleted_files+" files"+(r.skipped_files?", "+r.skipped_files+" locked/skipped":"")+").","ok");
-  toast("Freed "+fmtSize(r.freed_mb))}
+  const parts=[fmtSize(r.freed_mb)+" freed ("+r.deleted_files+" files"+(r.skipped_files?", "+r.skipped_files+" locked/skipped":"")+")"];
+  if(r.cleared_rows)parts.push(r.cleared_rows+" clip card(s) cleared");
+  msg("#st-msg","Cleared: "+parts.join(" · ")+".","ok");
+  toast("Cleared "+parts.join(" · "))}
  catch(e){msg("#st-msg",e.message,"bad")}finally{b.disabled=false}};
 // ---------- accounts (every string from the server goes in with textContent: names, handles, errors are untrusted)
 const PLN={youtube:"YouTube",instagram:"Instagram"};

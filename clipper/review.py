@@ -466,25 +466,43 @@ class Handler(BaseHTTPRequestHandler):
                             pass
             total_b += size
             out[name] = {"label": label, "bytes": size, "mb": round(size / (1024 * 1024), 1), "files": count}
-        return {"folders": out, "total_bytes": total_b, "total_mb": round(total_b / (1024 * 1024), 1)}
+        return {"folders": out, "total_bytes": total_b, "total_mb": round(total_b / (1024 * 1024), 1),
+                "clip_rows": self._clip_row_count()}
+
+    def _clip_row_count(self) -> int:
+        try:
+            row = self.store._run("SELECT COUNT(*) AS n FROM clips", (), "one")
+            return int(row["n"]) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
 
     def _get_storage(self):
         return self._json({"ok": True, **self._storage_info()})
 
     def _post_storage_clear(self, payload: dict):
         import shutil
-        allowed = ("sessions", "vods", "clips")
+        allowed = ("sessions", "vods", "clips", "db")
         raw = payload.get("targets") if isinstance(payload, dict) else None
         if not isinstance(raw, list) or not raw:
-            targets = list(allowed)
+            targets = ["sessions", "vods", "clips"]
         else:
             targets = [t for t in raw if t in allowed]
         if not targets:
-            return self._err(400, "select at least one folder to clear")
+            return self._err(400, "select at least one item to clear")
         freed = 0
         deleted = 0
         skipped = 0
+        cleared_rows = 0
+        if "db" in targets:
+            try:
+                cleared_rows = self._clip_row_count()
+                self.store._run("DELETE FROM posts")
+                self.store._run("DELETE FROM clips")
+            except Exception:  # noqa: BLE001
+                cleared_rows = 0
         for name in targets:
+            if name == "db":
+                continue
             d = self.cfg.data_dir / name
             if not d.exists():
                 continue
@@ -519,6 +537,7 @@ class Handler(BaseHTTPRequestHandler):
             "freed_mb": round(freed / (1024 * 1024), 1),
             "deleted_files": deleted,
             "skipped_files": skipped,
+            "cleared_rows": cleared_rows,
             "storage": self._storage_info(),
         })
 
