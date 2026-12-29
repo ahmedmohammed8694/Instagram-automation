@@ -584,6 +584,7 @@ function renderNichesSel(){
 }
 
 function renderSets(){
+ populateIgdSamples();
  const box=R$("#rl-sets"),cnt=R$("#rl-sets-count"),sum=R$("#rl-sum");if(!box)return;
  const sets=rlState.sets||[];
  if(cnt)cnt.textContent=sets.length+" saved";
@@ -692,6 +693,7 @@ function selectRlTab(id){
 function rAnMsg(t,k){const e=R$("#rl-an-msg");if(e){e.textContent=t||"";e.className="cmsg "+(k||"")}}
 
 function renderAnalysisSelectors(){
+ populateIgdSamples();
  const sel=R$("#rl-an-set");if(!sel)return;
  const cur=sel.value||rlEditingId;
  sel.replaceChildren();
@@ -1116,12 +1118,12 @@ const cmF=R$("#rl-cm-filter");if(cmF)cmF.addEventListener("change",renderComment
 const navLink=document.querySelector('#cp-nav a[data-sec="reels"]');
 if(navLink)navLink.addEventListener("click",()=>{if(!rlLoaded)loadReels()});
 window.addEventListener("hashchange",()=>{if(location.hash==="#settings/reels")loadReels()});
+if(location.hash==="#settings/reels")setTimeout(()=>loadReels(),50);
 
 // ---------- Step 4 & 5: Official Instagram Discovery & Trend View UI
 let rlIgdRows=[], rlIgdOffset=0, rlIgdHasMore=false, rlBriefsCache=[];
-async function populateIgdSamples(){
- const sel=R$("#rl-igd-sample");if(!sel)return;
- try{const bd=await rFetch("/api/reels/briefs");rlBriefsCache=bd.briefs||[]}catch(e){rlBriefsCache=[]}
+function _writeIgdSampleOpts(sel){
+ const prev=sel.value;
  const opts=['<option value="">Pick a saved sample set, analysis, or brief…</option>'];
  for(const s of (rlState.sets||[])){
   opts.push(`<option value="set:${rEsc(s.id)}">Sample set: ${rEsc(s.name||s.id)} (${(s.links||[]).length} reels)</option>`);
@@ -1129,10 +1131,20 @@ async function populateIgdSamples(){
  for(const a of (rlState.analyses||[])){
   opts.push(`<option value="ana:${rEsc(a.id)}">Analysis: ${rEsc(a.set_name||a.id)}</option>`);
  }
- for(const b of rlBriefsCache){
+ for(const b of (rlBriefsCache||[])){
   opts.push(`<option value="brf:${rEsc(b.id)}">Brief: ${rEsc(b.topic||b.file_name||b.id)}</option>`);
  }
  sel.innerHTML=opts.join("");
+ if(prev&&[...sel.options].some(o=>o.value===prev))sel.value=prev;
+}
+function populateIgdSamples(){
+ const sel=R$("#rl-igd-sample");if(!sel)return;
+ // Immediately populate sets & analyses without waiting on network
+ _writeIgdSampleOpts(sel);
+ // Then append briefs asynchronously
+ rFetch("/api/reels/briefs").then(bd=>{
+  if(Array.isArray(bd.briefs)){rlBriefsCache=bd.briefs;_writeIgdSampleOpts(sel)}
+ }).catch(()=>{});
 }
 function applyIgdSample(){
  const sel=R$("#rl-igd-sample"), msgEl=R$("#rl-igd-msg");
