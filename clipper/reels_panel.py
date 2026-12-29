@@ -378,6 +378,7 @@ JS = r"""
 (()=>{
 const R$=s=>document.querySelector(s), R$$=s=>[...document.querySelectorAll(s)];
 const escR=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rEsc=escR;
 const rFetch=async(p,o)=>{const r=await fetch(p,o);let d={};try{d=await r.json()}catch(e){}if(!r.ok||d.ok===false)throw new Error(d.error||("HTTP "+r.status));return d};
 const rPost=(p,b)=>rFetch(p,{method:"POST",headers:{"X-Review":"1","Content-Type":"application/json"},body:JSON.stringify(b||{})});
 const rMsg=(t,k)=>{const e=R$("#rl-msg");if(e){e.textContent=t||"";e.className="cmsg "+(k||"")}};
