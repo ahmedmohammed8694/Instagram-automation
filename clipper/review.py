@@ -17,7 +17,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import accounts, edits, export, instagram, niches, notify, posting, review_accounts, youtube, watermark
+from . import accounts, edits, export, instagram, niches, notify, posting, reels, reels_panel, review_accounts, youtube, watermark
 from . import config as C
 from . import secrets as _secrets
 from .platform_utils import secure_chmod
@@ -292,6 +292,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_vod()
             if path == "/api/trends":
                 return self._get_trends()
+            if path == "/api/reels":
+                return self._json(reels.overview(self.cfg))
+            mrm = re.fullmatch(r"/api/reels/items/([^/]+)/media", path)
+            if mrm:
+                p = reels.get_item_media(self.cfg, mrm.group(1), "prepared")
+                if not p:
+                    return self._err(404, "media not found")
+                return self._send(200, p.read_bytes(), "video/mp4")
             if path == "/api/accounts":
                 return review_accounts.get_accounts(self)
             if path == "/api/ai":
@@ -587,6 +595,58 @@ class Handler(BaseHTTPRequestHandler):
                 return self._post_vod(payload)
             if route.startswith("/api/trends/"):
                 return self._post_trends(route, payload)
+            if route == "/api/reels/lookup":
+                return self._post_reels_lookup(payload)
+            if route == "/api/reels/sets":
+                return self._post_reels_save_set(payload)
+            if route == "/api/reels/analyze":
+                return self._post_reels_analyze(payload)
+            if route == "/api/reels/audience":
+                return self._post_reels_audience(payload)
+            if route == "/api/reels/creators":
+                return self._post_reels_add_creator(payload)
+            mrc = re.fullmatch(r"/api/reels/creators/([^/]+)/delete", route)
+            if mrc:
+                return self._post_reels_rm_creator(mrc.group(1))
+            if route == "/api/reels/find-similar":
+                return self._post_reels_find_similar(payload)
+            if route == "/api/reels/matches/manual":
+                return self._post_reels_manual_match(payload)
+            if route == "/api/reels/download":
+                return self._post_reels_download(payload)
+            mrg = re.fullmatch(r"/api/reels/items/([^/]+)/generate-copy", route)
+            if mrg:
+                return self._post_reels_gen_copy(mrg.group(1))
+            mrcp = re.fullmatch(r"/api/reels/items/([^/]+)/copy", route)
+            if mrcp:
+                return self._post_reels_save_copy(mrcp.group(1), payload)
+            mrr = re.fullmatch(r"/api/reels/items/([^/]+)/review", route)
+            if mrr:
+                return self._post_reels_review(mrr.group(1), payload)
+            if route == "/api/reels/schedule":
+                return self._post_reels_schedule(payload)
+            if route == "/api/reels/schedule/settings":
+                return self._post_reels_sched_settings(payload)
+            mrsr = re.fullmatch(r"/api/reels/schedule/([^/]+)/reschedule", route)
+            if mrsr:
+                return self._post_reels_reschedule(mrsr.group(1), payload)
+            mrsc = re.fullmatch(r"/api/reels/schedule/([^/]+)/cancel", route)
+            if mrsc:
+                return self._post_reels_cancel(mrsc.group(1))
+            mrsp = re.fullmatch(r"/api/reels/schedule/([^/]+)/post-now", route)
+            if mrsp:
+                return self._post_reels_post_now(mrsp.group(1))
+            if route == "/api/reels/performance/refresh":
+                return self._post_reels_perf_refresh(payload)
+            mrcms = re.fullmatch(r"/api/reels/comments/([^/]+)/suggest", route)
+            if mrcms:
+                return self._post_reels_comment_suggest(mrcms.group(1))
+            mrcmr = re.fullmatch(r"/api/reels/comments/([^/]+)/reply", route)
+            if mrcmr:
+                return self._post_reels_comment_reply(mrcmr.group(1), payload)
+            mrd = re.fullmatch(r"/api/reels/sets/([^/]+)/delete", route)
+            if mrd:
+                return self._post_reels_delete_set(mrd.group(1))
             mv = re.fullmatch(r"/api/vod/([^/]+)/cancel", route)
             if mv:
                 return self._post_vod_cancel(mv.group(1))
@@ -997,6 +1057,156 @@ class Handler(BaseHTTPRequestHandler):
                     "message": "Queued. The running clipper will pick it up." if running
                     else "Queued. Start the clipper (python -m clipper start) to process it."})
 
+    # Reels tab (clipper/reels.py)
+    def _post_reels_lookup(self, payload):
+        try:
+            res = reels.lookup_reel_meta(self.cfg, str(payload.get("url") or ""))
+            self._json(res)
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_save_set(self, payload):
+        try:
+            saved = reels.save_set(self.cfg, payload)
+            self._json({"ok": True, "set": saved, "sets": reels.list_sets(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_delete_set(self, set_id: str):
+        ok = reels.delete_set(self.cfg, set_id)
+        if not ok:
+            return self._err(404, "sample set not found")
+        self._json({"ok": True, "sets": reels.list_sets(self.cfg)})
+
+    def _post_reels_analyze(self, payload):
+        try:
+            rep = reels.analyze_set(
+                self.cfg,
+                str(payload.get("set_id") or ""),
+                tz_name=str(payload.get("timezone") or "Asia/Kolkata"),
+            )
+            self._json({"ok": True, "report": rep, "analyses": reels.list_analyses(self.cfg), "audience": rep.get("audience") or {}})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_audience(self, payload):
+        aud = reels.analyze_audience_insights(self.cfg, tz_name=str(payload.get("timezone") or "Asia/Kolkata"))
+        self._json({"ok": True, "audience": aud})
+
+    def _post_reels_add_creator(self, payload):
+        try:
+            rec = reels.add_approved_creator(self.cfg, payload)
+            self._json({"ok": True, "creator": rec, "approved_creators": reels.list_approved_creators(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_rm_creator(self, creator_id: str):
+        ok = reels.remove_approved_creator(self.cfg, creator_id)
+        if not ok:
+            return self._err(404, "creator not found")
+        self._json({"ok": True, "approved_creators": reels.list_approved_creators(self.cfg)})
+
+    def _post_reels_find_similar(self, payload):
+        res = reels.find_similar(
+            self.cfg,
+            analysis_id=str(payload.get("analysis_id") or "") or None,
+            custom_query=str(payload.get("query") or ""),
+            max_results=int(payload.get("max_results") or 12),
+        )
+        self._json(res)
+
+    def _post_reels_manual_match(self, payload):
+        try:
+            rec = reels.add_manual_match(self.cfg, payload)
+            self._json({"ok": True, "match": rec, "matches": reels.list_matches(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_download(self, payload):
+        try:
+            res = reels.download_and_prepare(self.cfg, payload.get("match_ids") or [])
+            self._json(res)
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_gen_copy(self, item_id: str):
+        try:
+            item = reels.generate_item_copy(self.cfg, item_id)
+            self._json({"ok": True, "item": item, "items": reels.list_items(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_save_copy(self, item_id: str, payload):
+        try:
+            item = reels.update_item_copy(self.cfg, item_id, payload)
+            self._json({"ok": True, "item": item, "items": reels.list_items(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_review(self, item_id: str, payload):
+        try:
+            item = reels.set_item_review_status(self.cfg, item_id, str(payload.get("status") or ""))
+            self._json({"ok": True, "item": item, "items": reels.list_items(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_schedule(self, payload):
+        try:
+            post = reels.schedule_item(
+                self.cfg,
+                str(payload.get("item_id") or ""),
+                scheduled_for=str(payload.get("scheduled_for") or ""),
+                platforms=payload.get("platforms"),
+            )
+            self._json({"ok": True, "post": post, "schedule": reels.get_schedule_view(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_sched_settings(self, payload):
+        try:
+            sc = reels.update_schedule_settings(self.cfg, payload)
+            self._json({"ok": True, "schedule": sc})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_reschedule(self, post_id: str, payload):
+        try:
+            post = reels.reschedule_post(self.cfg, post_id, str(payload.get("scheduled_for") or ""))
+            self._json({"ok": True, "post": post, "schedule": reels.get_schedule_view(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_cancel(self, post_id: str):
+        ok = reels.cancel_post(self.cfg, post_id)
+        if not ok:
+            return self._err(404, "scheduled post not found")
+        self._json({"ok": True, "schedule": reels.get_schedule_view(self.cfg)})
+
+    def _post_reels_post_now(self, post_id: str):
+        try:
+            post = reels.publish_post_now(self.cfg, post_id)
+            self._json({"ok": True, "post": post, "schedule": reels.get_schedule_view(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_perf_refresh(self, payload):
+        perf = reels.refresh_performance(self.cfg, tz_name=str(payload.get("timezone") or "Asia/Kolkata"))
+        self._json({"ok": True, "performance": perf})
+
+    def _post_reels_comment_suggest(self, comment_id: str):
+        try:
+            cm = reels.suggest_comment_reply(self.cfg, comment_id)
+            self._json({"ok": True, "comment": cm, "performance": reels.get_performance_view(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
+    def _post_reels_comment_reply(self, comment_id: str, payload):
+        try:
+            cm = reels.send_comment_reply(self.cfg, comment_id, str(payload.get("reply_text") or ""))
+            self._json({"ok": True, "comment": cm, "performance": reels.get_performance_view(self.cfg)})
+        except reels.ReelsError as e:
+            self._err(400, str(e))
+
     def _post_vod_cancel(self, job_id):
         vod = self._vod_module()
         if vod is None:
@@ -1100,11 +1310,18 @@ def serve(cfg, port: int = 8765, open_browser: bool = True, rotate_key: bool = F
             webbrowser.open(url)
         except Exception:  # noqa: BLE001
             pass
+    reels_stop = None
+    try:
+        reels_stop, _reels_thread = reels.start_background_worker(cfg)
+    except Exception:  # noqa: BLE001
+        log.warning("Could not start Reels background scheduler")
     try:
         srv.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         print("\nstopping review server")
     finally:
+        if reels_stop is not None:
+            reels_stop.set()
         srv.server_close()
     return 0
 
@@ -1634,10 +1851,10 @@ load(true);setInterval(()=>load(false).catch(()=>{}),30000);
 
 from . import panel as _panel  # noqa: E402
 
-PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + "</style>", 1)
+PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS + "</style>", 1)
         .replace('<main id="list"></main>', _panel.FEED_HTML + '<main id="list"></main>', 1)
         .replace("</script></body></html>", "</script><script>" + _panel.FEED_JS + "</script></body></html>", 1)
         .replace('<button class="hbtn" id="ex">Export ready clips</button>',
                  '<button class="hbtn" id="ex">Export ready clips</button>' + _panel.BUTTON, 1)
-        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML, 1)
-        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script></body></html>", 1))
+        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n</div>\n</section>", 1), 1)
+        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script></body></html>", 1))

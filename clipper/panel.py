@@ -165,6 +165,7 @@ HTML = r"""
 <a href="#settings/niches" data-sec="niches"><b>Niches</b><small>What each kind of clipping knows</small></a>
 <a href="#settings/trends" data-sec="trends"><b>Trends</b><small>What is winning right now</small></a>
 <a href="#settings/storage" data-sec="storage"><b>Storage</b><small>Clear saved videos &amp; free disk</small></a>
+<a href="#settings/reels" data-sec="reels"><b>Reels</b><small>Sample reels, analysis and scheduling</small></a>
 </nav>
 <div class="cp-main">
 <section class="csec" id="s-accounts" data-sec="accounts" aria-labelledby="h-accounts"><header class="cs-h"><h2 id="h-accounts">Accounts</h2><p class="cs-d">YouTube and Instagram connections<span class="cs-live" id="ac-sum"></span></p></header><div class="cbody">
@@ -427,7 +428,7 @@ function show(on){document.body.classList.toggle("cp",on);$("#gear").classList.t
 function stopTimers(){clearTimeout(trTimer);clearTimeout(vodTimer);clearInterval(liveTimer);vodTimer=liveTimer=null}
 function startTimers(){stopTimers();liveTimer=setInterval(()=>{if(!document.body.classList.contains("cp"))return;loadStreams(true).catch(()=>{});loadAccounts().catch(()=>{})},15000);loadVod()}
 $("#gear").onclick=()=>{if(document.body.classList.contains("cp")){history.replaceState(null,"","#"+(typeof cur!=="undefined"?cur:"pending"));show(false)}else{location.hash="settings/"+curSec}};
-const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
+const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage","reels"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
 let curSec="accounts";
 function selectSec(id){if(!SECS.includes(id))id="accounts";curSec=id;
  document.querySelectorAll("#cp .csec").forEach(x=>x.classList.toggle("on",x.dataset.sec===id));
