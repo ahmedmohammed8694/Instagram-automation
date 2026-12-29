@@ -284,6 +284,84 @@ def cancel(cfg, job_id: str) -> bool:
         return True
 
 
+def resume(cfg, job_id: str) -> dict:
+    """Re-queue a cancelled, failed, or finished VOD job so the clipper runs it again."""
+    with _txn(cfg) as jobs:
+        j = jobs.get(job_id)
+        if not j:
+            raise KeyError(job_id)
+        if j.get("status") in RUNNING:
+            raise ValueError("Job is already running.")
+        now = time.time()
+        j.update(
+            status="queued",
+            stage="Queued (resumed)",
+            progress=0.0,
+            cancel=False,
+            error=None,
+            owner_pid=None,
+            updated=now,
+        )
+        j.pop("finished", None)
+        return _public(j)
+
+
+def update_job(cfg, job_id: str, changes: dict) -> dict:
+    """Edit metadata/range details of a queued, paused, failed, cancelled, or finished VOD job."""
+    if not isinstance(changes, dict):
+        raise ValueError("changes must be an object")
+    with _txn(cfg) as jobs:
+        j = jobs.get(job_id)
+        if not j:
+            raise KeyError(job_id)
+        if "name" in changes:
+            nm = " ".join(str(changes.get("name") or "").split())[:60]
+            j["name"] = nm or None
+            if nm:
+                j["streamer"] = nm
+        if "lang" in changes:
+            lg = str(changes.get("lang") or "").strip().lower()[:10]
+            if lg:
+                j["lang"] = lg
+        if "niche" in changes:
+            nc = str(changes.get("niche") or "").strip().lower()[:40]
+            j["niche"] = None if nc in ("", "auto") else nc
+        if "start" in changes:
+            sv = changes.get("start")
+            j["start"] = parse_time(sv) if sv not in (None, "") else None
+        if "end" in changes:
+            ev = changes.get("end")
+            j["end"] = parse_time(ev) if ev not in (None, "") else None
+        s, e = j.get("start"), j.get("end")
+        if s is not None and e is not None and e <= s:
+            raise ValueError(f"end ({hms(e)}) must be after start ({hms(s)})")
+        if "max_clips" in changes and changes.get("max_clips") not in (None, ""):
+            try:
+                j["max_clips"] = max(1, min(50, int(changes["max_clips"])))
+            except (TypeError, ValueError):
+                raise ValueError("max_clips must be a number between 1 and 50") from None
+        j["updated"] = time.time()
+        return _public(j)
+
+
+def delete_job(cfg, job_id: str) -> bool:
+    """Remove a VOD job from vod_jobs.json and best-effort delete its working folder."""
+    with _txn(cfg) as jobs:
+        j = jobs.get(job_id)
+        if not j:
+            return False
+        if j.get("status") in RUNNING:
+            j["cancel"] = True
+        jobs.pop(job_id, None)
+    try:
+        jdir = Path(cfg.data_dir) / "vods" / job_id
+        if jdir.exists() and jdir.is_dir():
+            shutil.rmtree(jdir, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        log.warning("Could not remove VOD folder for %s", job_id)
+    return True
+
+
 def _pid_alive(pid) -> bool:
     return pid_alive(pid)
 

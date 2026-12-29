@@ -650,6 +650,15 @@ class Handler(BaseHTTPRequestHandler):
             mv = re.fullmatch(r"/api/vod/([^/]+)/cancel", route)
             if mv:
                 return self._post_vod_cancel(mv.group(1))
+            mvr = re.fullmatch(r"/api/vod/([^/]+)/resume", route)
+            if mvr:
+                return self._post_vod_resume(mvr.group(1))
+            mvu = re.fullmatch(r"/api/vod/([^/]+)/update", route)
+            if mvu:
+                return self._post_vod_update(mvu.group(1), payload)
+            mvd = re.fullmatch(r"/api/vod/([^/]+)/delete", route)
+            if mvd:
+                return self._post_vod_delete(mvd.group(1))
             if route == "/api/ai/test":
                 return review_accounts.post_ai_test(self)
             if route == "/api/storage/clear":
@@ -1221,6 +1230,55 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("vod.cancel failed")
             return self._err(500, f"could not cancel: {e.__class__.__name__}: {e}")
         self._json({"ok": True, "id": job_id, "result": res if isinstance(res, (bool, str, int, type(None))) else str(res)})
+
+    def _post_vod_resume(self, job_id):
+        vod = self._vod_module()
+        if vod is None:
+            return self._err(501, "Past-stream clipping not installed yet")
+        if not JOB_ID_RE.match(job_id):
+            return self._err(400, "bad job id")
+        try:
+            job = vod.resume(self.cfg, job_id)
+        except KeyError:
+            return self._err(404, "no such job")
+        except ValueError as e:
+            return self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            log.exception("vod.resume failed")
+            return self._err(500, f"could not resume: {e.__class__.__name__}: {e}")
+        self._json({"ok": True, "id": job_id, "job": job})
+
+    def _post_vod_update(self, job_id, payload):
+        vod = self._vod_module()
+        if vod is None:
+            return self._err(501, "Past-stream clipping not installed yet")
+        if not JOB_ID_RE.match(job_id):
+            return self._err(400, "bad job id")
+        try:
+            job = vod.update_job(self.cfg, job_id, payload.get("changes") if isinstance(payload.get("changes"), dict) else payload)
+        except KeyError:
+            return self._err(404, "no such job")
+        except ValueError as e:
+            return self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            log.exception("vod.update_job failed")
+            return self._err(500, f"could not update: {e.__class__.__name__}: {e}")
+        self._json({"ok": True, "id": job_id, "job": job})
+
+    def _post_vod_delete(self, job_id):
+        vod = self._vod_module()
+        if vod is None:
+            return self._err(501, "Past-stream clipping not installed yet")
+        if not JOB_ID_RE.match(job_id):
+            return self._err(400, "bad job id")
+        try:
+            ok = vod.delete_job(self.cfg, job_id)
+        except Exception as e:  # noqa: BLE001
+            log.exception("vod.delete_job failed")
+            return self._err(500, f"could not delete: {e.__class__.__name__}: {e}")
+        if not ok:
+            return self._err(404, "no such job")
+        self._json({"ok": True, "id": job_id})
 
     def _do_export(self):
         paths = export.export_clips(self.cfg, self.store, None)

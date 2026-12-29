@@ -655,27 +655,66 @@ $("#st-body").addEventListener("click",async e=>{const b=e.target.closest("butto
 
 // ---------- past streams (VOD)
 const DONE=["done","finished","complete","completed","failed","error","cancelled","canceled"];
+let vodJobs=[],vodEditId="";
 function pct(p){p=Number(p)||0;if(p<=1)p*=100;return Math.max(0,Math.min(100,Math.round(p)))}
+function fmtSec(s){if(s==null||s==="")return "";const n=Math.max(0,Math.round(Number(s)||0));return [Math.floor(n/3600),Math.floor((n%3600)/60),n%60].map(v=>String(v).padStart(2,"0")).join(":")}
 function jobHtml(x){const id=x.id||x.job_id||"",st=String(x.status||"queued").toLowerCase(),running=!DONE.includes(st);
  const k=st==="failed"||st==="error"?"bad":DONE.includes(st)&&!["cancelled","canceled"].includes(st)?"ok":"warn";
- const made=x.clips_made??x.clips??x.n_clips??0,p=pct(x.progress);
+ const made=x.clips_made??x.clips??x.n_clips??0,p=pct(x.progress),editing=vodEditId===id;
+ const acts=`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+  ${running?`<button type="button" class="cbtn dng" data-cancel="${esc(id)}">Stop</button>`:`<button type="button" class="cbtn" data-resume="${esc(id)}">${st==="done"?"Re-run":"Resume"}</button>`}
+  <button type="button" class="cbtn" data-edit="${esc(id)}">${editing?"Close":"Edit"}</button>
+  <button type="button" class="cbtn dng" data-del="${esc(id)}">Delete</button>
+ </div>`;
+ const nOpts=`<option value="">Auto</option>`+(typeof NICHES!=="undefined"?NICHES.map(o=>`<option value="${esc(o.id)}"${(x.niche||"")===o.id?" selected":""}>${esc(o.name)}</option>`).join(""):"");
+ const editForm=editing?`<div class="cgrid" data-edit-box="${esc(id)}" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line2)">
+  <div class="fld"><label>Streamer name</label><input type="text" class="ve-name" value="${esc(x.name||x.streamer||"")}"></div>
+  <div class="fld"><label>Language</label><input type="text" class="ve-lang" value="${esc(x.lang||"en")}" placeholder="en"></div>
+  <div class="fld"><label>Niche</label><select class="ve-niche">${nOpts}</select></div>
+  <div class="fld"><label>Start (hh:mm:ss)</label><input type="text" class="ve-start" value="${esc(fmtSec(x.start))}" placeholder="00:00:00"></div>
+  <div class="fld"><label>End (hh:mm:ss)</label><input type="text" class="ve-end" value="${esc(fmtSec(x.end))}" placeholder="end of video"></div>
+  <div class="fld"><label>Max clips</label><input type="number" class="ve-max" min="1" max="50" value="${esc(x.max_clips||10)}"></div>
+  <div class="csave" style="grid-column:1/-1;gap:8px"><button type="button" class="cbtn" data-save="${esc(id)}" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Save details</button><button type="button" class="cbtn" data-cancel-edit="${esc(id)}">Cancel</button></div>
+ </div>`:"";
  return `<div class="job"><div class="top"><div><b>${esc(x.name||x.streamer||"Past stream")}</b> <span class="badge ${k}">${esc(st)}</span> ${x.stage?`<span class="help">${esc(x.stage)}</span>`:""}</div>
- ${running?`<button class="cbtn dng" data-cancel="${esc(id)}">Cancel</button>`:""}</div>
+ ${acts}</div>
  <div class="u">${esc(x.url||"")}</div>
  ${running||p?`<div class="bar"><i style="width:${p}%"></i></div>`:""}
- <div class="help">${p?p+"% · ":""}${esc(made)} clip${made==1?"":"s"} made${x.max_clips?" of up to "+esc(x.max_clips):""}</div>
- ${x.error?`<div class="err">${esc(x.error)}</div>`:""}</div>`}
+ <div class="help">${p?p+"% · ":""}${esc(made)} clip${made==1?"":"s"} made${x.max_clips?" of up to "+esc(x.max_clips):""}${x.start!=null||x.end!=null?` · range ${esc(fmtSec(x.start)||"00:00:00")}–${esc(fmtSec(x.end)||"end")}`:""}</div>
+ ${x.error?`<div class="err">${esc(x.error)}</div>`:""}${editForm}</div>`}
+function renderVodJobs(){$("#vod-jobs").innerHTML=vodJobs.map(jobHtml).join("")||`<div class="help">No past-stream jobs yet.</div>`}
 async function loadVod(){clearTimeout(vodTimer);
  try{const d=await j("/api/vod");vodOk=d.available!==false;$("#vod-na").hidden=vodOk;$("#vod-form").style.display=vodOk?"":"none";
-  const jobs=d.jobs||[];$("#vod-jobs").innerHTML=jobs.map(jobHtml).join("");
-  const any=jobs.some(x=>!DONE.includes(String(x.status||"queued").toLowerCase()));
-  if(any&&document.body.classList.contains("cp"))vodTimer=setTimeout(loadVod,3000)}
+  vodJobs=d.jobs||[];if(!vodEditId)renderVodJobs();
+  const any=vodJobs.some(x=>!DONE.includes(String(x.status||"queued").toLowerCase()));
+  if(any&&!vodEditId&&document.body.classList.contains("cp"))vodTimer=setTimeout(loadVod,3000)}
  catch(e){$("#vod-jobs").innerHTML=`<div class="err">${esc(e.message)}</div>`}}
 $("#vod-form").onsubmit=async e=>{e.preventDefault();const b=$("#v-btn");b.disabled=true;msg("#v-msg","Queueing...");
  try{const r=await post("/api/vod",{url:val("#v-url").trim(),name:val("#v-name").trim(),lang:langVal("#v-lang","#v-lang2"),niche:val("#v-niche"),start:val("#v-start").trim(),end:val("#v-end").trim(),max_clips:num("#v-max")||10});
   msg("#v-msg",r.message||"Queued","ok");$("#v-url").value="";loadVod()}catch(err){msg("#v-msg",err.message,"bad")}finally{b.disabled=false}};
-$("#vod-jobs").addEventListener("click",async e=>{const b=e.target.closest("[data-cancel]");if(!b)return;b.disabled=true;
- try{await post("/api/vod/"+encodeURIComponent(b.dataset.cancel)+"/cancel",{});toast("Cancel requested")}catch(err){toast(err.message,true)}loadVod()});
+$("#vod-jobs").addEventListener("click",async e=>{
+ const cb=e.target.closest("[data-cancel]");
+ if(cb){cb.disabled=true;try{await post("/api/vod/"+encodeURIComponent(cb.dataset.cancel)+"/cancel",{});toast("Stop requested")}catch(err){toast(err.message,true)}loadVod();return}
+ const rb=e.target.closest("[data-resume]");
+ if(rb){rb.disabled=true;try{await post("/api/vod/"+encodeURIComponent(rb.dataset.resume)+"/resume",{});toast("Job queued to resume")}catch(err){toast(err.message,true)}loadVod();return}
+ const eb=e.target.closest("[data-edit]");
+ if(eb){const id=eb.dataset.edit;vodEditId=vodEditId===id?"":id;renderVodJobs();if(!vodEditId)loadVod();return}
+ const ceb=e.target.closest("[data-cancel-edit]");
+ if(ceb){vodEditId="";renderVodJobs();loadVod();return}
+ const sb=e.target.closest("[data-save]");
+ if(sb){const id=sb.dataset.save,box=sb.closest("[data-edit-box]");sb.disabled=true;
+  try{await post("/api/vod/"+encodeURIComponent(id)+"/update",{changes:{
+   name:box.querySelector(".ve-name").value.trim(),
+   lang:box.querySelector(".ve-lang").value.trim(),
+   niche:box.querySelector(".ve-niche").value,
+   start:box.querySelector(".ve-start").value.trim(),
+   end:box.querySelector(".ve-end").value.trim(),
+   max_clips:Number(box.querySelector(".ve-max").value)||10
+  }});toast("Job details saved");vodEditId="";loadVod()}catch(err){toast(err.message,true);sb.disabled=false}return}
+ const db=e.target.closest("[data-del]");
+ if(db){const id=db.dataset.del;if(!confirm("Delete this past-stream job and its temp folder?"))return;db.disabled=true;
+  try{await post("/api/vod/"+encodeURIComponent(id)+"/delete",{});toast("Job deleted");if(vodEditId===id)vodEditId="";loadVod()}catch(err){toast(err.message,true);db.disabled=false}}
+});
 
 // ---------- niches
 function fillNicheSelects(){
