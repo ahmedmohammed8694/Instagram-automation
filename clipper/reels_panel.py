@@ -196,6 +196,21 @@ HTML = r"""
      <button type="button" class="cbtn" id="rl-igd-btn" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Find similar (IG API)</button>
     </div>
     <div class="help" style="margin-bottom:8px">Official <b>Business Discovery</b> (public Business/Creator accounts, returns views) &amp; <b>Hashtag Search</b> (30 unique hashtags / 7 days, cached; views show as <i>Not available</i>). No scraping.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+     <select id="rl-igd-sample" class="cp-in" style="flex:1;min-width:220px"><option value="">Pick a saved sample set, analysis, or brief…</option></select>
+     <button type="button" class="cbtn" id="rl-igd-apply">Use sample details</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 10px;margin-bottom:10px;border:1px solid var(--line2);border-radius:var(--radius);background:var(--sunk)">
+     <b style="font-size:12px">Create similar videos from sample:</b>
+     <select id="rl-cb-count" class="cp-in" aria-label="Number of videos to create">
+      <option value="3">3 videos (min)</option>
+      <option value="4">4 videos</option>
+      <option value="5">5 videos</option>
+      <option value="6">6 videos (max)</option>
+     </select>
+     <button type="button" class="cbtn" id="rl-cb-btn" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Create videos → Review Queue</button>
+     <span class="cmsg" id="rl-cb-msg"></span>
+    </div>
     <div class="cgrid">
      <div class="fld"><label>Creator handles (comma-separated)</label><input type="text" id="rl-igd-handles" placeholder="e.g. soulgame29, ma.techpvt"></div>
      <div class="fld"><label>Hashtags (comma-separated)</label><input type="text" id="rl-igd-tags" placeholder="e.g. #bgmi, #gaming, #reels"></div>
@@ -1020,6 +1035,7 @@ async function loadReels(){
   if(!rlRows.length){rlRows=[emptyRow(),emptyRow()];renderRows()}
   loadIgStatus();
   loadIgHashtagQuota();
+  populateIgdSamples();
  }catch(err){rMsg(err.message,"bad")}
 }
 
@@ -1102,7 +1118,75 @@ if(navLink)navLink.addEventListener("click",()=>{if(!rlLoaded)loadReels()});
 window.addEventListener("hashchange",()=>{if(location.hash==="#settings/reels")loadReels()});
 
 // ---------- Step 4 & 5: Official Instagram Discovery & Trend View UI
-let rlIgdRows=[], rlIgdOffset=0, rlIgdHasMore=false;
+let rlIgdRows=[], rlIgdOffset=0, rlIgdHasMore=false, rlBriefsCache=[];
+async function populateIgdSamples(){
+ const sel=R$("#rl-igd-sample");if(!sel)return;
+ try{const bd=await rFetch("/api/reels/briefs");rlBriefsCache=bd.briefs||[]}catch(e){rlBriefsCache=[]}
+ const opts=['<option value="">Pick a saved sample set, analysis, or brief…</option>'];
+ for(const s of (rlState.sets||[])){
+  opts.push(`<option value="set:${rEsc(s.id)}">Sample set: ${rEsc(s.name||s.id)} (${(s.links||[]).length} reels)</option>`);
+ }
+ for(const a of (rlState.analyses||[])){
+  opts.push(`<option value="ana:${rEsc(a.id)}">Analysis: ${rEsc(a.set_name||a.id)}</option>`);
+ }
+ for(const b of rlBriefsCache){
+  opts.push(`<option value="brf:${rEsc(b.id)}">Brief: ${rEsc(b.topic||b.file_name||b.id)}</option>`);
+ }
+ sel.innerHTML=opts.join("");
+}
+function applyIgdSample(){
+ const sel=R$("#rl-igd-sample"), msgEl=R$("#rl-igd-msg");
+ const v=sel?.value||"";
+ if(!v){if(msgEl){msgEl.textContent="Pick a sample set, analysis, or brief first.";msgEl.className="cmsg bad"}return}
+ const [kind,id]=v.split(":",2);
+ let handles=[], tags=[], kws=[];
+ if(kind==="set"){
+  const s=(rlState.sets||[]).find(x=>x.id===id);if(!s)return;
+  const hSet=new Set(), tSet=new Set(), wSet=new Set();
+  for(const l of (s.links||[])){
+   if(l.creator)hSet.add(String(l.creator).replace(/^@/,"").trim());
+   const blob=(String(l.title||"")+" "+String(l.caption||""));
+   for(const m of blob.matchAll(/#([A-Za-z0-9_]{2,35})/g))tSet.add("#"+m[1]);
+   for(const m of blob.toLowerCase().matchAll(/[a-z]{4,20}/g)){
+    if(!["this","that","with","from","your","have","what","when","just","will","reel","reels","https","instagram"].includes(m[0]))wSet.add(m[0]);
+   }
+  }
+  handles=[...hSet].slice(0,10);tags=[...tSet].slice(0,8);kws=[...wSet].slice(0,8);
+ }else if(kind==="ana"){
+  const a=(rlState.analyses||[]).find(x=>x.id===id);if(!a)return;
+  tags=(a.hashtags||[]).slice(0,8);
+  kws=((a.similar_video_profile||{}).keywords||a.keywords||[]).slice(0,8);
+  const srcSet=(rlState.sets||[]).find(x=>x.id===a.set_id);
+  if(srcSet)handles=[...new Set((srcSet.links||[]).map(l=>String(l.creator||"").replace(/^@/,"").trim()).filter(Boolean))].slice(0,10);
+ }else if(kind==="brf"){
+  const b=rlBriefsCache.find(x=>x.id===id);if(!b)return;
+  tags=(b.search_hashtags||b.hashtags||[]).slice(0,8);
+  kws=(b.search_keywords||[]).slice(0,8);
+  if(b.creator)handles=[String(b.creator).replace(/^@/,"").trim()];
+ }
+ if(handles.length&&R$("#rl-igd-handles"))R$("#rl-igd-handles").value=handles.join(", ");
+ if(tags.length&&R$("#rl-igd-tags"))R$("#rl-igd-tags").value=tags.join(", ");
+ if(kws.length&&R$("#rl-igd-kws"))R$("#rl-igd-kws").value=kws.join(", ");
+ if(kws.length&&R$("#rl-fs-query"))R$("#rl-fs-query").value=kws.slice(0,4).join(" ");
+ if(msgEl){msgEl.textContent=`Loaded from sample (${handles.length} creator(s), ${tags.length} hashtag(s), ${kws.length} keyword(s)). Click Find similar!`;msgEl.className="cmsg ok"}
+}
+R$("#rl-igd-apply")?.addEventListener("click",applyIgdSample);
+R$("#rl-igd-sample")?.addEventListener("change",()=>{if(R$("#rl-igd-sample").value)applyIgdSample()});
+R$("#rl-cb-btn")?.addEventListener("click",async()=>{
+ const btn=R$("#rl-cb-btn"), msgEl=R$("#rl-cb-msg");
+ const sample_ref=R$("#rl-igd-sample")?.value||"";
+ const count=Number(R$("#rl-cb-count")?.value||3);
+ btn.disabled=true;
+ if(msgEl){msgEl.textContent=`Creating ${count} vertical Reel(s) for approval…`;msgEl.className="cmsg"}
+ try{
+  const d=await rPost("/api/reels/create-batch",{sample_ref,count});
+  rlState.items=d.items||rlState.items;
+  renderReviewQueue();
+  if(msgEl){msgEl.textContent=d.message||`Created ${d.created_count} video(s). Open Review Queue to approve.`;msgEl.className="cmsg ok"}
+ }catch(e){
+  if(msgEl){msgEl.textContent=e.message;msgEl.className="cmsg bad"}
+ }finally{btn.disabled=false}
+});
 const naVal=v=>(v===null||v===undefined||v==="")?'<span class="help" style="margin:0">Not available</span>':rEsc(typeof v==="number"?v.toLocaleString():v);
 async function loadIgHashtagQuota(){
  const el=R$("#rl-ig-htq");if(!el)return;

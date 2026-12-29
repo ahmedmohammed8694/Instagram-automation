@@ -18,7 +18,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import accounts, analytics, analytics_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_discover, reels_panel, review_accounts, youtube, watermark
+from . import accounts, analytics, analytics_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_create, reels_discover, reels_panel, review_accounts, youtube, watermark
 from . import config as C
 from . import secrets as _secrets
 from .platform_utils import secure_chmod
@@ -682,6 +682,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True, "record": rec})
                 except reels.ReelsError as e:
                     return self._err(400, str(e))
+            if route == "/api/reels/create-batch":
+                try:
+                    res = reels_create.create_similar_batch(
+                        self.cfg,
+                        sample_ref=str(payload.get("sample_ref") or ""),
+                        count=int(payload.get("count") or 3),
+                        rel_paths=payload.get("rel_paths"),
+                    )
+                    return self._json(res)
+                except reels.ReelsError as e:
+                    return self._err(400, str(e))
+                except Exception as e:  # noqa: BLE001
+                    log.exception("reels_create.create_similar_batch failed")
+                    return self._err(500, f"Could not create videos: {e.__class__.__name__}: {e}")
             if route == "/api/reels/discover":
                 res = reels_discover.search_similar(
                     self.cfg,

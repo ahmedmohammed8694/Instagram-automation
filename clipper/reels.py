@@ -1409,6 +1409,12 @@ def _process_video_pipeline(cfg, src: Path, dst: Path, max_seconds: int = 59) ->
     cmd += ["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(tmp_out)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if (proc.returncode != 0 or not tmp_out.exists()) and loudnorm:
+            # Retry without loudnorm (e.g. silent or near-silent audio tracks where loudnorm emits NaN)
+            tmp_out.unlink(missing_ok=True)
+            cmd_noln = [ff, "-y", "-i", str(src), "-t", str(limit_s), "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(tmp_out)]
+            proc = subprocess.run(cmd_noln, capture_output=True, text=True, timeout=180)
+            loudnorm = False
         if proc.returncode != 0 or not tmp_out.exists():
             return False, f"ffmpeg failed: {(proc.stderr or '')[-180:]}"
         # Apply existing watermark setting when enabled
