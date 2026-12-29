@@ -568,6 +568,16 @@ def _ytdlp_bin() -> str | None:
     return find_bin("yt-dlp")
 
 
+def _safe_unlink(path: Path) -> None:
+    for _ in range(3):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError:
+            time.sleep(0.3)
+    log.warning("Could not remove temp file %s (still locked)", path)
+
+
 def _youtube_stream_kind(url: str) -> tuple[str, dict]:
     """('hls', {}) when streamlink offers HLS for this video, ('http', {url, headers}) for progressive streams,
     or ('ytdlp', {url}) fallback when streamlink reports no stream / protected video."""
@@ -631,11 +641,11 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
             raise RuntimeError(f"streamlink found no stream ({http.get('sl_error')}) and yt-dlp is not installed")
         how = "yt-dlp fallback (YouTube)"
         tmp_mp4 = workdir / "ytdlp_src.mp4"
-        tmp_mp4.unlink(missing_ok=True)
+        _safe_unlink(tmp_mp4)
         ff_dir = str(Path(ffmpeg).parent) if Path(ffmpeg).is_file() else ""
         cmd = [
             ytdlp, "--no-playlist", "--no-warnings",
-            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+            "-f", "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
             "--merge-output-format", "mp4",
             "-o", str(tmp_mp4),
         ]
@@ -654,10 +664,10 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
         too_short = (span > 60.0 and probe_after < max(15.0, span * 0.1))
         if (rc != 0 or not tmp_mp4.exists() or too_short) and is_subrange:
             # Fallback: retry without --download-sections, then trim with ffmpeg
-            tmp_mp4.unlink(missing_ok=True)
+            _safe_unlink(tmp_mp4)
             cmd_full = [
                 ytdlp, "--no-playlist", "--no-warnings",
-                "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+                "-f", "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
                 "--merge-output-format", "mp4",
                 "-o", str(tmp_mp4),
             ]
@@ -671,7 +681,7 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
             raise RuntimeError(f"yt-dlp download failed: {_tail(logf)}")
         if too_short:
             tail_txt = _tail(logf)
-            tmp_mp4.unlink(missing_ok=True)
+            _safe_unlink(tmp_mp4)
             if "post_live" in tail_txt.lower() or "post-live" in tail_txt.lower() or "being processed by youtube" in tail_txt.lower():
                 raise RuntimeError(
                     f"YouTube is still processing this ended livestream (only {probe_after:.0f}s of {span:.0f}s was downloadable). "
@@ -691,9 +701,9 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
             conv2 = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(tmp_mp4), "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-f", "mpegts", str(out)]
             r2 = subprocess.run(low_priority_cmd(conv2), capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
             if r2.returncode != 0 or not out.exists():
-                tmp_mp4.unlink(missing_ok=True)
+                _safe_unlink(tmp_mp4)
                 raise RuntimeError(f"yt-dlp remux failed: {(r2.stderr or r.stderr)[-300:]}")
-        tmp_mp4.unlink(missing_ok=True)
+        _safe_unlink(tmp_mp4)
         return {"file": out, "dl_start": start, "dl_dur": _probe_duration(out) or span, "how": how}
     if kind == "http":
         how = "ffmpeg range (YouTube progressive 360p)"
@@ -721,7 +731,7 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
         r = subprocess.run(low_priority_cmd([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.2f}",
                             "-i", str(full), "-t", f"{span:.2f}", "-c", "copy", str(out)]), capture_output=True,
                            text=True, encoding="utf-8", errors="replace", **popen_kwargs())
-        full.unlink(missing_ok=True)
+        _safe_unlink(full)
         if r.returncode != 0 or not out.exists():
             raise RuntimeError(f"trim failed: {r.stderr[-300:]}")
         return {"file": out, "dl_start": start, "dl_dur": _probe_duration(out) or span, "how": how}
@@ -735,7 +745,7 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
                       timeout=120)
             base = _probe_start(cal) if rc == 0 and cal.exists() else None
         finally:
-            cal.unlink(missing_ok=True)
+            _safe_unlink(cal)
         if file_start is not None and base is not None:
             cand = file_start - base
             if start - 1.0 <= cand <= start + 20.0:
@@ -1305,7 +1315,7 @@ def run_job(cfg, store, job_id: str, stop: threading.Event | None = None, on_sto
     finally:
         keep = bool(_opt(cfg, "keep_video", False))
         for name in ("cal.ts", "full.ts") + (() if keep else ("vod.ts",)):
-            (workdir / name).unlink(missing_ok=True)
+            _safe_unlink(workdir / name)
         try:
             j = get_job(cfg, job_id) or {}
             (workdir / "job.json").write_text(json.dumps({"job": j, "summary": summary}, indent=1, default=str,

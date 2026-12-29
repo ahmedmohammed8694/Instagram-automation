@@ -315,6 +315,10 @@ def render(src: Path, ss: float, dur: float, out_mp4: Path, thumb: Path, work: P
 
     with RENDER_SLOTS:
         r = pu.run_encode(cfg, build, "render")   # hardware encoder first, libx264 retry on failure
+        if r.returncode != 0 and a_graph and ("matches no streams" in (r.stderr or "") or "[0:a:0]" in (r.stderr or "")):
+            logging.getLogger("clipper.cutter").warning("audio stream missing in filtergraph, retrying render with optional audio map")
+            a_inputs, a_graph = [], ""
+            r = pu.run_encode(cfg, build, "render")
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg render failed: {r.stderr[-800:]}")
     ts = min(max(dur * 0.55, 0.5), max(dur - 0.5, 0.0))

@@ -238,10 +238,13 @@ class Recorder:
             return
         cmd = [
             ytdlp, "--no-playlist", "--no-warnings", "-q",
-            "-f", "b[height<=720]/bv*[height<=720]+ba/b",
+            "-f", "b[height<=720]/bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720]+ba/b",
             "-o", "-",
             self.src.record_url,
         ]
+        ffmpeg = find_bin("ffmpeg")
+        if ffmpeg and Path(ffmpeg).is_file():
+            cmd[1:1] = ["--ffmpeg-location", str(Path(ffmpeg).parent)]
         self.log.info("trying yt-dlp live/VOD fallback for %s", self.src.record_url)
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              bufsize=0, **popen_kwargs(low=False, new_group=True))

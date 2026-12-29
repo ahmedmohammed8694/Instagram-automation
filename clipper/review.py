@@ -1582,6 +1582,7 @@ function openPicker(btn,card){
   else if(elig.has(a.id))cb.checked=true;
   if(c.status==="pending"&&st!=="posted"&&st!=="posting"&&st!=="queued"&&!elig.has(a.id))info.append(mk("div","ph","Outside this account's auto criteria, so auto would not pick it. You can still post it."));
   cb.onchange=upd;row.append(cb,info);p.append(row);rows.push({a,cb})}
+ if(list.length&&!list.some(a=>a.platform==="instagram")){const e=mk("div","ph","Reels not listed? ");const a=mk("a","","Connect Instagram Reels in Settings > Accounts");a.href="#settings/accounts";a.onclick=()=>closePicker();e.append(a);p.append(e)}
  const out=mk("div");const act=mk("div","row"),cl=mk("button","b","Close");cl.onclick=closePicker;act.append(go,cl);p.append(out,act);upd();
  go.onclick=async()=>{
   const sel=rows.filter(r=>r.cb.checked&&!r.cb.disabled).map(r=>r.a.id);if(!sel.length)return;

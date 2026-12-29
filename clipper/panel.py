@@ -154,7 +154,7 @@ BUTTON = r"""<button class="hbtn" id="gear" title="Streams, posting, look, sound
 HTML = r"""
 <section id="cp" aria-label="Settings">
 <nav class="cp-nav" id="cp-nav" aria-label="Settings sections">
-<a href="#settings/accounts" data-sec="accounts"><b>Accounts</b><small>YouTube and Instagram connections</small></a>
+<a href="#settings/accounts" data-sec="accounts"><b>Accounts</b><small>YouTube Shorts &amp; Instagram Reels</small></a>
 <a href="#settings/streams" data-sec="streams"><b>Streams</b><small>Who to watch and clip</small></a>
 <a href="#settings/vod" data-sec="vod"><b>Past streams</b><small>Clip a stream that already happened</small></a>
 <a href="#settings/post" data-sec="post"><b>Posting</b><small>Connection status and where the rules live</small></a>
@@ -171,7 +171,7 @@ HTML = r"""
  <div class="help" id="ac-store"></div>
  <div id="ac-list" style="display:flex;flex-direction:column;gap:12px"></div>
  <div class="tr-card" id="ac-yt"><h4>Add a YouTube channel</h4><div id="ac-yt-body" style="display:flex;flex-direction:column;gap:10px"></div></div>
- <div class="tr-card" id="ac-ig"><h4>Add Instagram accounts</h4><div id="ac-ig-body" style="display:flex;flex-direction:column;gap:10px"></div></div>
+ <div class="tr-card" id="ac-ig"><h4>Instagram Reels accounts</h4><div id="ac-ig-body" style="display:flex;flex-direction:column;gap:10px"></div></div>
  <div class="tr-card" id="ac-old" hidden><h4>Old token files</h4><div id="ac-old-body" style="display:flex;flex-direction:column;gap:8px"></div></div>
  <div class="csave"><button class="cbtn sec" id="ac-diag" type="button">Copy diagnostics</button><span class="help">App, accounts and recent log lines for troubleshooting, with every secret removed.</span><span class="cmsg" id="ac-diag-msg"></span></div>
 </div></section>
@@ -1090,7 +1090,9 @@ function renderIgAdd(force){
  guide.open=!conns.length;
  body.append(guide);
  if(igMsg.text){body.append(el("div",{class:"cmsg "+igMsg.cls,text:igMsg.text}))}
- body.append(el("div",{class:"help",text:"Paste a token to connect. It is checked against Meta, stored in your Keychain and never shown again."}),tokenForm(null,"Connect"));
+ const igEmptyToken=conns.some(c=>c.state==="not_connected"&&!(c.accounts&&c.accounts.length));
+ if(igEmptyToken){body.append(el("div",{class:"fmsg warn",text:"Your Meta connection has no saved access token yet. Paste a valid Instagram access token below and click Connect (or Replace token) to load your Instagram Reels accounts."}))}
+ body.append(el("div",{class:"help",text:"Paste a Meta/Instagram access token to connect Reels posting. It is checked against Meta, stored in your Keychain/data folder, and never shown again."}),tokenForm(null,"Connect"));
  if(igFound&&igFound.conn){body.append(foundList(igFound.conn,igFound.accounts))}
  if(conns.length){
   body.append(el("h4",{text:"Connections",style:"margin:6px 0 0;font-size:13px;color:var(--dim);font-weight:600"}));
@@ -1098,7 +1100,7 @@ function renderIgAdd(force){
    const k=c.state==="connected"?"ok":c.state==="expired"?"bad":"warn";
    const row=el("div",{class:"conn-row"},el("b",{text:(c.label||"Connection")+" ("+c.id+")"}),el("span",{class:"badge "+k,text:c.state==="connected"?"connected":c.state==="expired"?"token expired":"not connected"}),
     el("span",{class:"help",text:(c.token_kind==="system_user"?"never expires":(c.days_left!=null?"~"+Number(c.days_left).toFixed(0)+" days left":"expiry unknown"))+(c.accounts&&c.accounts.length?" · used by "+c.accounts.map(id=>(acById(id)||{}).name||id).join(", "):" · no accounts added")}));
-   const re=el("button",{class:"cbtn sec",type:"button",text:"Re-list accounts"}),rp=el("button",{class:"cbtn sec",type:"button",text:"Replace token"}),rm=el("button",{class:"cbtn dng",type:"button",text:"Remove"});
+   const re=el("button",{class:"cbtn sec",type:"button",text:"Re-list Reels accounts"}),rp=el("button",{class:"cbtn sec",type:"button",text:"Replace token"}),rm=el("button",{class:"cbtn dng",type:"button",text:"Remove"});
    re.onclick=async()=>{re.disabled=true;try{const r=await j("/api/meta/"+encodeURIComponent(c.id)+"/accounts");igFound={conn:c.id,accounts:r.accounts||[]};igMsg={text:"",cls:""};renderIgAdd(true)}catch(e){toast(e.message,true);re.disabled=false}};
    rp.onclick=()=>{igTokenFor=igTokenFor===c.id?null:c.id;renderIgAdd(true)};
    rm.onclick=async()=>{
