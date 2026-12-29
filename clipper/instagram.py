@@ -92,7 +92,8 @@ AUTH_CODES = {190, 102}
 def _raise_graph(status: int, data, token: str):
     err = data.get("error") if isinstance(data, dict) else None
     if not isinstance(err, dict):
-        raise IGError(f"HTTP {status}")
+        detail = mask(str(data), token)[:240] if data not in (None, "", {}) else ""
+        raise IGError(f"HTTP {status}: {detail}" if detail else f"HTTP {status}")
     code = err.get("code")
     msg = mask(err.get("error_user_msg") or err.get("message") or "error", token)[:300]
     full = f"Instagram error {code}: {msg}" if code is not None else f"Instagram error: {msg}"
