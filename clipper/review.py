@@ -18,7 +18,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import accounts, analytics, analytics_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_create, reels_discover, reels_panel, review_accounts, youtube, watermark
+from . import accounts, analytics, analytics_panel, create_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_create, reels_discover, reels_panel, review_accounts, youtube, watermark
 from . import config as C
 from . import secrets as _secrets
 from .platform_utils import secure_chmod
@@ -616,6 +616,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._post_settings(payload)
             if route == "/api/streams":
                 return self._post_streams(payload)
+            if route == "/api/streams/lookup":
+                return self._post_streams_lookup(payload)
             if route == "/api/playbook":
                 return self._post_playbook(payload)
             if route == "/api/vod":
@@ -933,6 +935,8 @@ class Handler(BaseHTTPRequestHandler):
             out.append({"key": key, "url": e["url"], "name": e.get("name") or "", "lang": str(e.get("lang") or "en"),
                         "niche": niches.clean_id(e.get("niche")),
                         "star": bool(e.get("star", False)), "min_messages": e.get("min_messages"),
+                        "yt_handle": e.get("yt_handle") or "", "yt_url": e.get("yt_url") or "",
+                        "ig_handle": e.get("ig_handle") or "", "ig_url": e.get("ig_url") or "",
                         "enabled": bool(e.get("enabled", True)), "platform": plat, "handle": handle,
                         "live": is_live, "title": lv.get("title") or "", "game": lv.get("game") or "",
                         "clips_total": cs["total"], "clips_ready": cs["ready"], "clips_posted": cs["posted"],
@@ -940,6 +944,44 @@ class Handler(BaseHTTPRequestHandler):
                         "progress_pct": pct, "clip_state": c_state, "last_clip_wall": cs["last_wall"]})
         return {"ok": True, "streams": out, "source": "streams.json" if from_file else "config.toml",
                 "watcher": {"running": w["running"]}}
+
+    def _post_streams_lookup(self, payload):
+        """Auto-fetch streamer name, handle & channel URL from a pasted YouTube/Twitch/Kick link via official oEmbed."""
+        import urllib.request
+        raw = str(payload.get("url") or "").strip()
+        if not raw:
+            return self._json({"ok": True, "found": False})
+        if not re.match(r"^https?://", raw, re.IGNORECASE):
+            raw = "https://" + raw
+        low = raw.lower()
+        out = {"ok": True, "found": False, "name": "", "yt_handle": "", "yt_url": "", "ig_handle": "", "ig_url": ""}
+        if "youtube.com" in low or "youtu.be" in low:
+            try:
+                oe = "https://www.youtube.com/oembed?" + urllib.parse.urlencode({"url": raw, "format": "json"})
+                req = urllib.request.Request(oe, headers={"Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                author = str(data.get("author_name") or "").strip()
+                aurl = str(data.get("author_url") or "").strip()
+                handle = ""
+                if "/@" in aurl:
+                    handle = "@" + aurl.split("/@", 1)[1].split("/", 1)[0].split("?", 1)[0]
+                elif author:
+                    handle = "@" + re.sub(r"\s+", "", author)
+                out.update({"found": bool(author or aurl), "name": author[:60], "yt_handle": handle[:80], "yt_url": aurl[:300]})
+            except Exception:  # noqa: BLE001
+                pass
+        elif "twitch.tv/" in low:
+            m = re.search(r"twitch\.tv/([A-Za-z0-9_]+)", raw, re.IGNORECASE)
+            if m and m.group(1).lower() not in ("videos", "directory"):
+                ch = m.group(1)
+                out.update({"found": True, "name": ch[:60]})
+        elif "kick.com/" in low:
+            m = re.search(r"kick\.com/([A-Za-z0-9_-]+)", raw, re.IGNORECASE)
+            if m and m.group(1).lower() not in ("video", "categories"):
+                ch = m.group(1)
+                out.update({"found": True, "name": ch[:60]})
+        self._json(out)
 
     def _get_streams(self):
         self._json(self._streams_view())
@@ -952,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
                 if nv and not niches.exists(self.cfg, nv):
                     raise ValueError(f"unknown niche '{nv[:40]}'")
             if action == "add":
-                fields = {k: payload[k] for k in ("name", "lang", "niche", "star", "min_messages") if k in payload}
+                fields = {k: payload[k] for k in ("name", "lang", "niche", "star", "min_messages", "yt_handle", "yt_url", "ig_handle", "ig_url") if k in payload}
                 if "star" in fields and fields["star"] is None:
                     fields.pop("star")
                 if fields.get("lang") in ("", None):
@@ -1180,6 +1222,12 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("vod.submit failed")
             return self._err(500, f"could not queue the job: {e.__class__.__name__}: {e}")
         job = self._plain(res) if isinstance(res, (dict,)) or hasattr(res, "__dict__") else {"id": res}
+        credit = {k: payload.get(k) for k in ("yt_handle", "yt_url", "ig_handle", "ig_url") if payload.get(k)}
+        if credit and job.get("id"):
+            try:
+                vod.update_job(self.cfg, str(job["id"]), credit)
+            except Exception:  # noqa: BLE001
+                pass
         running = self._watcher()["running"]
         self._json({"ok": True, "job": job,
                     "message": "Queued. The running clipper will pick it up." if running
@@ -1461,13 +1509,21 @@ class Handler(BaseHTTPRequestHandler):
         from datetime import datetime, timezone
         accts_sel = [str(x).strip() for x in (payload.get("accounts") or []) if str(x).strip()]
         when = str(payload.get("scheduled_for") or "").strip()
+        raw_map = payload.get("schedule_map") if isinstance(payload.get("schedule_map"), dict) else {}
+        schedule_map: dict[str, str] = {}
+        for aid in accts_sel:
+            t = str(raw_map.get(aid) or when or "").strip()
+            if not t:
+                return self._err(400, f"Pick a schedule date and time for {aid}.")
+            schedule_map[aid] = t
         if not accts_sel:
             return self._err(400, "Select at least one account.")
-        if not when:
-            return self._err(400, "Pick a schedule date and time.")
         if "title" in payload or "description" in payload:
-            title, desc = _clean_text(payload.get("title", clip.get("title", "")), payload.get("description", clip.get("description", "")))
-            save_text(self.store, clip["id"], title, desc)
+            try:
+                title, desc = _clean_text(payload, clip)
+                save_text(self.store, clip["id"], title, desc)
+            except ValueError as e:
+                return self._err(400, str(e))
         sched_path = Path(self.cfg.data_dir) / "clip_schedule.json"
         try:
             data = json.loads(sched_path.read_text(encoding="utf-8")) if sched_path.exists() else {"posts": []}
@@ -1479,7 +1535,8 @@ class Handler(BaseHTTPRequestHandler):
             "clip_id": clip["id"],
             "title": str(payload.get("title") or clip.get("title") or ""),
             "accounts": accts_sel,
-            "scheduled_for": when,
+            "scheduled_for": when or next(iter(schedule_map.values())),
+            "schedule_map": schedule_map,
             "status": "scheduled",
             "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
             "published": [],
@@ -1490,7 +1547,13 @@ class Handler(BaseHTTPRequestHandler):
         tmp = sched_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, sched_path)
-        self._json({"ok": True, "job": job, "message": f"Scheduled {len(accts_sel)} account(s) for {when.replace('T', ' ')}"})
+        uniq_times = sorted(set(schedule_map.values()))
+        msg = (
+            f"Scheduled {len(accts_sel)} account(s) for {uniq_times[0].replace('T', ' ')}"
+            if len(uniq_times) == 1
+            else f"Scheduled {len(accts_sel)} account(s) with individual times!"
+        )
+        self._json({"ok": True, "job": job, "message": msg})
 
     def _do_delete(self, clip, payload):
         import shutil
@@ -1623,38 +1686,51 @@ def serve(cfg, port: int = 8765, open_browser: bool = True, rotate_key: bool = F
                     for job in posts:
                         if job.get("status") != "scheduled":
                             continue
-                        raw_when = str(job.get("scheduled_for") or "").strip()
-                        try:
-                            dt = datetime.fromisoformat(raw_when.replace("Z", "+00:00"))
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=now_local.tzinfo)
-                        except Exception:  # noqa: BLE001
-                            continue
-                        if dt <= now_local:
-                            clip = srv.store.get(job.get("clip_id", ""))
-                            if not clip:
-                                job["status"] = "failed"
-                                job["last_error"] = "Clip no longer exists"
-                                changed = True
+                        smap = job.get("schedule_map") if isinstance(job.get("schedule_map"), dict) else {}
+                        fallback_when = str(job.get("scheduled_for") or "").strip()
+                        done_list = list(job.get("published") or [])
+                        due_accts = []
+                        for aid in job.get("accounts") or []:
+                            if aid in done_list:
                                 continue
-                            done_list = list(job.get("published") or [])
-                            errs = []
-                            for aid in job.get("accounts") or []:
-                                if aid in done_list:
-                                    continue
-                                try:
-                                    acct = accounts.get(cfg, aid)
-                                    if acct and acct.get("platform") == "instagram":
-                                        instagram.publish_to(cfg, acct, clip)
-                                    elif acct and acct.get("platform") == "youtube":
-                                        youtube.upload_to(cfg, acct, clip)
-                                    done_list.append(aid)
-                                except Exception as ex:  # noqa: BLE001
-                                    errs.append(f"{aid}: {ex.__class__.__name__}: {str(ex)[:140]}")
-                            job["published"] = done_list
-                            job["last_error"] = "; ".join(errs)
-                            job["status"] = "failed" if errs else "posted"
+                            raw_when = str(smap.get(aid) or fallback_when).strip()
+                            if not raw_when:
+                                continue
+                            try:
+                                dt = datetime.fromisoformat(raw_when.replace("Z", "+00:00"))
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=now_local.tzinfo)
+                            except Exception:  # noqa: BLE001
+                                continue
+                            if dt <= now_local:
+                                due_accts.append(aid)
+                        if not due_accts:
+                            continue
+                        clip = srv.store.get(job.get("clip_id", ""))
+                        if not clip:
+                            job["status"] = "failed"
+                            job["last_error"] = "Clip no longer exists"
                             changed = True
+                            continue
+                        errs = []
+                        for aid in due_accts:
+                            try:
+                                acct = accounts.get(cfg, aid)
+                                if acct and acct.get("platform") == "instagram":
+                                    instagram.publish_to(cfg, acct, clip)
+                                elif acct and acct.get("platform") == "youtube":
+                                    youtube.upload_to(cfg, acct, clip)
+                                done_list.append(aid)
+                            except Exception as ex:  # noqa: BLE001
+                                errs.append(f"{aid}: {ex.__class__.__name__}: {str(ex)[:140]}")
+                        job["published"] = done_list
+                        all_accts = list(job.get("accounts") or [])
+                        job["last_error"] = "; ".join(errs)
+                        if errs and len(done_list) < len(all_accts):
+                            job["status"] = "failed"
+                        elif len(done_list) >= len(all_accts):
+                            job["status"] = "posted"
+                        changed = True
                     if changed:
                         tmp = sched_path.with_suffix(".tmp")
                         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -2168,16 +2244,33 @@ function openPicker(btn,card){
   else if(st==="failed"){lab.append(mk("span","ph","(retry)"));info.append(mk("div","pe",ps.error||"The last attempt failed"))}
   else if(elig.has(a.id))cb.checked=true;
   if(c.status==="pending"&&st!=="posted"&&st!=="posting"&&st!=="queued"&&!elig.has(a.id))info.append(mk("div","ph","Outside this account's auto criteria, so auto would not pick it. You can still post it."));
-  cb.onchange=upd;row.append(cb,info);p.append(row);rows.push({a,cb})}
+  cb.onchange=upd;
+  const ti=mk("input");ti.type="datetime-local";ti.style.cssText="display:none;width:100%;margin-top:4px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:var(--sunk);color:var(--txt);font:inherit;font-size:11px";
+  info.append(ti);
+  row.append(cb,info);p.append(row);rows.push({a,cb,ti})}
  if(list.length&&!list.some(a=>a.platform==="instagram")){const e=mk("div","ph","Reels not listed? ");const a=mk("a","","Connect Instagram Reels in Settings > Accounts");a.href="#settings/accounts";a.onclick=()=>closePicker();e.append(a);p.append(e)}
- // Schedule section with recommended times from Analytics tab
+ // Schedule section: BOTH merged (same time for all) and individual (per-account) scheduling
  const sw=mk("div","");sw.style.cssText="margin-top:8px;padding-top:8px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:6px";
  const sLbl=mk("label","");sLbl.style.cssText="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer";
  schedCb=mk("input");schedCb.type="checkbox";sLbl.append(schedCb,document.createTextNode("Schedule for later (IG & YT)"));
+ const modeRow=mk("div","");modeRow.style.cssText="display:none;gap:10px;font-size:11px;align-items:center";
+ const mMerged=mk("input");mMerged.type="radio";mMerged.name="smode-"+id;mMerged.checked=true;
+ const mIndiv=mk("input");mIndiv.type="radio";mIndiv.name="smode-"+id;
+ const lm=mk("label","");lm.style.cssText="display:flex;gap:4px;align-items:center;cursor:pointer";lm.append(mMerged,document.createTextNode("Same time (merged)"));
+ const li=mk("label","");li.style.cssText="display:flex;gap:4px;align-items:center;cursor:pointer";li.append(mIndiv,document.createTextNode("Per account (individual)"));
+ modeRow.append(lm,li);
  schedIn=mk("input");schedIn.type="datetime-local";schedIn.style.cssText="width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--line);background:var(--sunk);color:var(--txt);font:inherit;font-size:12px;display:none";
  const recBox=mk("div","");recBox.style.cssText="display:none;flex-direction:column;gap:4px";
- schedCb.onchange=()=>{const on=schedCb.checked;schedIn.style.display=on?"block":"none";recBox.style.display=on?"flex":"none";upd()};
- sw.append(sLbl,schedIn,recBox);p.append(sw);
+ const syncSchedUI=()=>{
+  const on=schedCb.checked, indiv=on&&mIndiv.checked;
+  modeRow.style.display=on?"flex":"none";
+  schedIn.style.display=(on&&!indiv)?"block":"none";
+  recBox.style.display=on?"flex":"none";
+  for(const r of rows){r.ti.style.display=indiv?"block":"none";if(indiv&&!r.ti.value&&schedIn.value)r.ti.value=schedIn.value}
+  upd();
+ };
+ schedCb.onchange=syncSchedUI;mMerged.onchange=syncSchedUI;mIndiv.onchange=syncSchedUI;
+ sw.append(sLbl,modeRow,schedIn,recBox);p.append(sw);
  fetch("/api/analytics/recommend-times?timezone=Asia/Kolkata").then(r=>r.ok?r.json():null).then(d=>{
   if(!d||!Array.isArray(d.slots)||!d.slots.length)return;
   if(!schedIn.value)schedIn.value=d.slots[0].input_value;
@@ -2185,7 +2278,7 @@ function openPicker(btn,card){
   const pr=mk("div","");pr.style.cssText="display:flex;flex-wrap:wrap;gap:4px";
   for(const sl of d.slots){
    const pb=mk("button","b",sl.label);pb.type="button";pb.style.cssText="flex:none;padding:3px 7px;font-size:11px";
-   pb.onclick=()=>{schedIn.value=sl.input_value;schedCb.checked=true;schedIn.style.display="block";recBox.style.display="flex";upd()};
+   pb.onclick=()=>{schedIn.value=sl.input_value;if(mIndiv.checked){for(const r of rows){if(r.cb.checked&&!r.cb.disabled)r.ti.value=sl.input_value}}schedCb.checked=true;syncSchedUI()};
    pr.append(pb);
   }
   recBox.append(pr);
@@ -2199,8 +2292,15 @@ function openPicker(btn,card){
   go.disabled=true;out.replaceChildren();
   const body={accounts:sel};if(t){body.title=t.value;body.description=d?d.value:""}
   if(schedCb&&schedCb.checked){
-   if(!schedIn.value){out.append(mk("div","pe","Pick a schedule date and time."));go.disabled=false;return}
-   body.scheduled_for=schedIn.value;
+   if(mIndiv.checked){
+    const smap={};
+    for(const r of rows){if(sel.includes(r.a.id))smap[r.a.id]=r.ti.value||schedIn.value}
+    if(sel.some(aid=>!smap[aid])){out.append(mk("div","pe","Pick a date/time for every selected account."));go.disabled=false;return}
+    body.schedule_map=smap;body.scheduled_for=schedIn.value||smap[sel[0]];
+   }else{
+    if(!schedIn.value){out.append(mk("div","pe","Pick a schedule date and time."));go.disabled=false;return}
+    body.scheduled_for=schedIn.value;
+   }
    try{const j=await api(`/api/clips/${encodeURIComponent(id)}/schedule`,body);
     out.append(mk("div","ph",j.message||"Scheduled!"));toast("Scheduled!");go.textContent="Scheduled"}
    catch(err){out.append(mk("div","pe",err.message));go.disabled=false}
@@ -2254,5 +2354,5 @@ PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS 
         .replace("</script></body></html>", "</script><script>" + _panel.FEED_JS + "</script></body></html>", 1)
         .replace('<button class="hbtn" id="ex">Export ready clips</button>',
                  '<button class="hbtn" id="ex">Export ready clips</button>' + _panel.BUTTON, 1)
-        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n" + analytics_panel.HTML + "\n</div>\n</section>", 1), 1)
-        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script><script>" + analytics_panel.JS + "</script></body></html>", 1))
+        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n" + create_panel.HTML + "\n" + analytics_panel.HTML + "\n</div>\n</section>", 1), 1)
+        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script><script>" + create_panel.JS + "</script><script>" + analytics_panel.JS + "</script></body></html>", 1))

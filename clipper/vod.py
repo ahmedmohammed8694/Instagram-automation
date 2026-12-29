@@ -209,6 +209,8 @@ def _public(j: dict) -> dict:
             # extras the UI may show
             "name": j.get("name"), "lang": j.get("lang"), "niche": j.get("niche") or "", "start": j.get("start"), "end": j.get("end"),
             "max_clips": j.get("max_clips"), "duration": j.get("duration"), "chat": j.get("chat"),
+            "yt_handle": j.get("yt_handle") or "", "yt_url": j.get("yt_url") or "",
+            "ig_handle": j.get("ig_handle") or "", "ig_url": j.get("ig_url") or "",
             "cancel_requested": bool(j.get("cancel")), "rejected": j.get("rejected", 0), "skipped": j.get("skipped", 0)}
 
 
@@ -340,6 +342,15 @@ def update_job(cfg, job_id: str, changes: dict) -> dict:
                 j["max_clips"] = max(1, min(50, int(changes["max_clips"])))
             except (TypeError, ValueError):
                 raise ValueError("max_clips must be a number between 1 and 50") from None
+        for ck in ("yt_handle", "ig_handle"):
+            if ck in changes:
+                j[ck] = str(changes.get(ck) or "").strip()[:80] or None
+        for uk in ("yt_url", "ig_url"):
+            if uk in changes:
+                uv = str(changes.get(uk) or "").strip()[:300]
+                if uv and not uv.lower().startswith(("http://", "https://")):
+                    uv = "https://" + uv
+                j[uk] = uv or None
         j["updated"] = time.time()
         return _public(j)
 

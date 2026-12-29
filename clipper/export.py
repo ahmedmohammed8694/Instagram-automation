@@ -146,3 +146,79 @@ def export_clips(cfg, store, ids: list[str] | None, dest: Path | None = None) ->
         mp4.with_suffix(".txt").write_text(social_caption(c, cfg) + "\n", encoding="utf-8")
         out.append(mp4)
     return out
+
+
+def credit_block_for_clip(cfg, clip: dict) -> str:
+    """Build a creator credit + original video link block from data/streams.json or data/vod_jobs.json."""
+    if not cfg or not isinstance(clip, dict):
+        return ""
+    import json
+    data_dir = Path(getattr(cfg, "data_dir", None) or getattr(getattr(cfg, "paths", None), "data_dir", "."))
+    name = str(clip.get("display_name") or clip.get("channel") or "").strip()
+    yt_h = yt_u = ig_h = ig_u = orig_url = ""
+
+    # 1. Check VOD job (Past streams)
+    vod_id = str(clip.get("vod_job") or "").strip()
+    if vod_id:
+        try:
+            vj = json.loads((data_dir / "vod_jobs.json").read_text(encoding="utf-8"))
+            job = vj.get(vod_id) if isinstance(vj, dict) else None
+            if isinstance(job, dict):
+                name = str(job.get("name") or job.get("streamer") or name).strip()
+                yt_h = str(job.get("yt_handle") or "").strip()
+                yt_u = str(job.get("yt_url") or "").strip()
+                ig_h = str(job.get("ig_handle") or "").strip()
+                ig_u = str(job.get("ig_url") or "").strip()
+                orig_url = str(job.get("url") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 2. Check live stream entry (data/streams.json)
+    if not (yt_h or yt_u or ig_h or ig_u or orig_url):
+        sk = str(clip.get("stream_key") or clip.get("channel") or "").strip().lower()
+        try:
+            raw = json.loads((data_dir / "streams.json").read_text(encoding="utf-8"))
+            entries = raw.get("streams") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            from .sources import parse_source
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                u = str(e.get("url") or "").strip()
+                try:
+                    ek = parse_source(u).key.lower()
+                except Exception:  # noqa: BLE001
+                    ek = u.lower()
+                if sk and (sk == ek or sk in u.lower()):
+                    name = str(e.get("name") or name).strip()
+                    yt_h = str(e.get("yt_handle") or "").strip()
+                    yt_u = str(e.get("yt_url") or "").strip()
+                    ig_h = str(e.get("ig_handle") or "").strip()
+                    ig_u = str(e.get("ig_url") or "").strip()
+                    orig_url = u
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+    lines: list[str] = []
+    if name or yt_h or ig_h:
+        lines.append(f"Credit: {yt_h or name or ig_h}")
+    if yt_u:
+        lines.append(f"YouTube: {yt_u}")
+    if ig_h or ig_u:
+        ig_txt = f"{ig_h} ({ig_u})" if (ig_h and ig_u) else (ig_h or ig_u)
+        lines.append(f"Instagram: {ig_txt}")
+    if orig_url:
+        lines.append(f"Original video: {orig_url}")
+    return "\n".join(lines)
+
+
+def append_credit(text: str, cfg, clip: dict) -> str:
+    """Append the credit + original video link block if not already present."""
+    base = str(text or "").strip()
+    block = credit_block_for_clip(cfg, clip)
+    if not block:
+        return base
+    low = base.lower()
+    if "original video:" in low or ("credit:" in low and ("youtube:" in low or "instagram:" in low)):
+        return base
+    return (base + "\n\n" + block).strip() if base else block

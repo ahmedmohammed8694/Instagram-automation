@@ -196,7 +196,22 @@ HTML = r"""
      <button type="button" class="cbtn" id="rl-igd-btn" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Find similar (IG API)</button>
     </div>
     <div class="help" style="margin-bottom:8px">Official <b>Business Discovery</b> (public Business/Creator accounts, returns views) &amp; <b>Hashtag Search</b> (30 unique hashtags / 7 days, cached; views show as <i>Not available</i>). No scraping.</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+    <div id="rl-fs-modes" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" role="tablist" aria-label="Find similar methods">
+     <button type="button" class="rl-tab on" data-fsmode="sample">1. From Sample</button>
+     <button type="button" class="rl-tab" data-fsmode="analytics">2. From Account Analytics</button>
+     <button type="button" class="rl-tab" data-fsmode="custom">3. Hashtag / Hook / Subject</button>
+     <button type="button" class="rl-tab" data-fsmode="trending">4. Trending Videos</button>
+    </div>
+    <div id="rl-mode-note" class="help" style="margin-bottom:8px;padding:6px 10px;border-left:3px solid var(--acc);background:var(--field);border-radius:0 6px 6px 0">Pick a saved sample set, analysis, or brief to auto-fill creators, hashtags &amp; keywords.</div>
+    <div id="rl-mode-analytics-box" style="display:none;margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center">
+     <button type="button" class="cbtn" id="rl-mode-an-load">Load viral patterns from Analytics</button>
+     <span class="help" id="rl-mode-an-sum" style="margin:0"></span>
+    </div>
+    <div id="rl-mode-trending-box" style="display:none;margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center">
+     <button type="button" class="cbtn" id="rl-mode-tr-load">Load top trending / highest engagement</button>
+     <span class="help" id="rl-mode-tr-sum" style="margin:0"></span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px" id="rl-sample-row">
      <select id="rl-igd-sample" class="cp-in" style="flex:1;min-width:220px"><option value="">Pick a saved sample set, analysis, or brief…</option></select>
      <button type="button" class="cbtn" id="rl-igd-apply">Use sample details</button>
     </div>
@@ -214,7 +229,9 @@ HTML = r"""
     <div class="cgrid">
      <div class="fld"><label>Creator handles (comma-separated)</label><input type="text" id="rl-igd-handles" placeholder="e.g. soulgame29, ma.techpvt"></div>
      <div class="fld"><label>Hashtags (comma-separated)</label><input type="text" id="rl-igd-tags" placeholder="e.g. #bgmi, #gaming, #reels"></div>
-     <div class="fld" style="grid-column:1/-1"><label>Match keywords (comma-separated)</label><input type="text" id="rl-igd-kws" placeholder="e.g. clutch, headshot, tips"></div>
+     <div class="fld"><label>Hook / Opening line (optional)</label><input type="text" id="rl-igd-hook" placeholder="e.g. Wait for the last second..."></div>
+     <div class="fld"><label>Subject / Topic (optional)</label><input type="text" id="rl-igd-subject" placeholder="e.g. BGMI 1v4 clutch"></div>
+     <div class="fld" style="grid-column:1/-1"><label>Match keywords / other details (comma-separated)</label><input type="text" id="rl-igd-kws" placeholder="e.g. clutch, headshot, tips"></div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-top:8px">
      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -1185,6 +1202,80 @@ function applyIgdSample(){
 }
 R$("#rl-igd-apply")?.addEventListener("click",applyIgdSample);
 R$("#rl-igd-sample")?.addEventListener("change",()=>{if(R$("#rl-igd-sample").value)applyIgdSample()});
+
+// 4-Method Find Similar switcher
+const FS_NOTES={
+ sample:"Method 1 — From Sample: pick a saved sample set, analysis, or brief to auto-fill creators, hashtags & keywords.",
+ analytics:"Method 2 — From Account Analytics: pulls viral videos & winning patterns from your Analytics tab to find suitable high-engagement matches.",
+ custom:"Method 3 — Hashtag / Hook / Subject: enter your own hashtags, hook line, subject, and keywords to discover matching videos.",
+ trending:"Method 4 — Trending Videos: ranks current top-performing videos by views/day and engagement rate from your connected accounts & Trends.",
+};
+function setFsMode(mode){
+ R$$("#rl-fs-modes [data-fsmode]").forEach(b=>b.classList.toggle("on",b.dataset.fsmode===mode));
+ const note=R$("#rl-mode-note");if(note)note.textContent=FS_NOTES[mode]||"";
+ const sRow=R$("#rl-sample-row");if(sRow)sRow.style.display=mode==="sample"?"flex":"none";
+ const aBox=R$("#rl-mode-analytics-box");if(aBox)aBox.style.display=mode==="analytics"?"flex":"none";
+ const tBox=R$("#rl-mode-trending-box");if(tBox)tBox.style.display=mode==="trending"?"flex":"none";
+ if(mode==="analytics")loadFromAnalytics();
+ if(mode==="trending")loadTrendingMode();
+}
+async function loadFromAnalytics(){
+ const sum=R$("#rl-mode-an-sum"), msgEl=R$("#rl-igd-msg");
+ if(sum)sum.textContent="Loading Analytics viral videos…";
+ try{
+  const d=await rFetch("/api/analytics?account=all");
+  const viral=d.viral_videos||[];
+  const handles=[...new Set((d.accounts||[]).filter(a=>a.platform==="instagram"&&a.handle).map(a=>String(a.handle).replace(/^@/,"")))];
+  const kwSet=new Set(), tagSet=new Set();
+  for(const v of viral){
+   const blob=String(v.title||"");
+   for(const m of blob.matchAll(/#([A-Za-z0-9_]{2,35})/g))tagSet.add("#"+m[1]);
+   for(const m of blob.toLowerCase().matchAll(/[a-z]{4,20}/g)){
+    if(!["this","that","with","from","your","have","what","when","just","will","live","stream","shorts","reel","reels"].includes(m[0]))kwSet.add(m[0]);
+   }
+  }
+  const kws=[...kwSet].slice(0,10), tags=[...tagSet].slice(0,8);
+  if(handles.length&&R$("#rl-igd-handles"))R$("#rl-igd-handles").value=handles.join(", ");
+  if(tags.length&&R$("#rl-igd-tags"))R$("#rl-igd-tags").value=tags.join(", ");
+  if(kws.length&&R$("#rl-igd-kws"))R$("#rl-igd-kws").value=kws.join(", ");
+  if(kws.length&&R$("#rl-fs-query"))R$("#rl-fs-query").value=kws.slice(0,4).join(" ");
+  if(sum)sum.textContent=`Loaded ${viral.length} viral video pattern(s) (${handles.length} IG handle(s), ${kws.length} keyword(s)).`;
+  if(msgEl){msgEl.textContent="Ready — click Find similar (IG API) or Find similar below!";msgEl.className="cmsg ok"}
+ }catch(e){if(sum)sum.textContent="Analytics error: "+e.message}
+}
+async function loadTrendingMode(){
+ const sum=R$("#rl-mode-tr-sum"), sortEl=R$("#rl-igd-sort");
+ if(sum)sum.textContent="Loading trending videos by engagement & views/day…";
+ try{
+  const d=await rFetch("/api/analytics?account=all");
+  const rows=(d.videos||[]).map(v=>({
+   id:"tr-"+v.id,
+   creator_handle:v.account_name||v.platform,
+   permalink:v.url||"",
+   timestamp:v.published_at||"",
+   hook:v.title||"",
+   caption:v.title||"",
+   hashtags:[],
+   views:v.views??null,
+   likes:v.likes??null,
+   comments:v.comments??null,
+   views_per_day:(()=>{if(v.views==null)return null;const dt=v.published_at?new Date(v.published_at):null;const days=dt&&!isNaN(dt)?Math.max(0.25,(Date.now()-dt.getTime())/86400000):null;return days?Math.round((Number(v.views)/days)*10)/10:null})(),
+   engagement_rate:v.engagement_rate??null,
+   vs_creator_median:v.median_ratio??null,
+   length_s:v.duration_s??null,
+   audio:null,
+   match_score:Math.min(100,Math.round(Number(v.median_ratio||1)*30+Number(v.engagement_rate||0)*4)),
+   match_reasons:v.reasons||["Ranked from current account performance"],
+  }));
+  rlIgdRows=rows;rlIgdHasMore=false;
+  if(sortEl)sortEl.value="er";
+  renderIgdTable();
+  if(sum)sum.textContent=`Showing ${rows.length} ranked video(s) sorted by engagement.`;
+ }catch(e){if(sum)sum.textContent="Error: "+e.message}
+}
+R$$("#rl-fs-modes [data-fsmode]").forEach(b=>b.addEventListener("click",()=>setFsMode(b.dataset.fsmode)));
+R$("#rl-mode-an-load")?.addEventListener("click",loadFromAnalytics);
+R$("#rl-mode-tr-load")?.addEventListener("click",loadTrendingMode);
 R$("#rl-cb-btn")?.addEventListener("click",async()=>{
  const btn=R$("#rl-cb-btn"), msgEl=R$("#rl-cb-msg");
  const sample_ref=R$("#rl-igd-sample")?.value||"";
@@ -1250,7 +1341,8 @@ async function runIgDiscover(append){
  const split=s=>String(s||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean);
  const handles=split(R$("#rl-igd-handles")?.value);
  const hashtags=split(R$("#rl-igd-tags")?.value);
- const keywords=split(R$("#rl-igd-kws")?.value);
+ const extra=[R$("#rl-igd-hook")?.value||"",R$("#rl-igd-subject")?.value||""].join(" ").split(/[\s,]+/).map(x=>x.trim()).filter(x=>x.length>=3);
+ const keywords=[...new Set(split(R$("#rl-igd-kws")?.value).concat(extra))];
  if(!handles.length&&!hashtags.length){if(msgEl){msgEl.textContent="Enter at least one creator handle or hashtag.";msgEl.className="cmsg bad"}return}
  if(!append){rlIgdOffset=0;rlIgdRows=[]}
  if(btn)btn.disabled=true;

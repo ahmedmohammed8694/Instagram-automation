@@ -166,6 +166,7 @@ HTML = r"""
 <a href="#settings/trends" data-sec="trends"><b>Trends</b><small>What is winning right now</small></a>
 <a href="#settings/storage" data-sec="storage"><b>Storage</b><small>Clear saved videos &amp; free disk</small></a>
 <a href="#settings/reels" data-sec="reels"><b>Reels</b><small>Sample reels, analysis and scheduling</small></a>
+<a href="#settings/create" data-sec="create"><b>Create Videos</b><small>Generate 3–6 Reels from samples</small></a>
 <a href="#settings/analytics" data-sec="analytics"><b>Analytics</b><small>Viral vs flop study across accounts</small></a>
 </nav>
 <div class="cp-main">
@@ -190,6 +191,10 @@ HTML = r"""
   <div class="fld"><label>Niche</label><select id="sa-niche" class="nichesel"><option value="">Auto (by category)</option></select></div>
   <div class="fld"><label>Chat floor per 5 s (optional)</label><input type="number" id="sa-min" min="1" max="1000" placeholder="default"></div>
   <div class="fld"><span class="lab">&nbsp;</span><label class="chk"><input type="checkbox" id="sa-star"> Star streamer</label></div>
+  <div class="fld"><label>Streamer YouTube handle (credit)</label><input type="text" id="sa-yth" placeholder="e.g. @CarryisLive"></div>
+  <div class="fld"><label>Streamer YouTube link</label><input type="url" id="sa-ytu" placeholder="https://youtube.com/@..."></div>
+  <div class="fld"><label>Streamer Instagram handle (credit)</label><input type="text" id="sa-igh" placeholder="e.g. @carryminati"></div>
+  <div class="fld"><label>Streamer Instagram link</label><input type="url" id="sa-igu" placeholder="https://instagram.com/..."></div>
   <div class="csave" style="grid-column:1/-1"><button type="submit" id="sa-btn">Add stream</button><span class="cmsg" id="sa-msg"></span></div>
  </form>
  </div>
@@ -210,6 +215,10 @@ HTML = r"""
   <div class="fld"><label>Start (hh:mm:ss, optional)</label><input type="text" id="v-start" placeholder="00:00:00" inputmode="numeric"></div>
   <div class="fld"><label>End (hh:mm:ss, optional)</label><input type="text" id="v-end" placeholder="end of video" inputmode="numeric"></div>
   <div class="fld"><label>Max clips</label><input type="number" id="v-max" min="1" max="50" value="10"></div>
+  <div class="fld"><label>Streamer YouTube handle (credit)</label><input type="text" id="v-yth" placeholder="e.g. @CarryisLive"></div>
+  <div class="fld"><label>Streamer YouTube link</label><input type="url" id="v-ytu" placeholder="https://youtube.com/@..."></div>
+  <div class="fld"><label>Streamer Instagram handle (credit)</label><input type="text" id="v-igh" placeholder="e.g. @carryminati"></div>
+  <div class="fld"><label>Streamer Instagram link</label><input type="url" id="v-igu" placeholder="https://instagram.com/..."></div>
   <div class="csave" style="grid-column:1/-1"><button type="submit" id="v-btn">Clip this stream</button><span class="cmsg" id="v-msg"></span></div>
  </form>
  <div class="help">Jobs run inside the clipper (<code>python -m clipper start</code>). If it is not running they wait in the queue until it starts.</div>
@@ -429,7 +438,7 @@ function show(on){document.body.classList.toggle("cp",on);$("#gear").classList.t
 function stopTimers(){clearTimeout(trTimer);clearTimeout(vodTimer);clearInterval(liveTimer);vodTimer=liveTimer=null}
 function startTimers(){stopTimers();liveTimer=setInterval(()=>{if(!document.body.classList.contains("cp"))return;loadStreams(true).catch(()=>{});loadAccounts().catch(()=>{})},15000);loadVod()}
 $("#gear").onclick=()=>{if(document.body.classList.contains("cp")){history.replaceState(null,"","#"+(typeof cur!=="undefined"?cur:"pending"));show(false)}else{location.hash="settings/"+curSec}};
-const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage","reels","analytics"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
+const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage","reels","create","analytics"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
 let curSec="accounts";
 function selectSec(id){if(!SECS.includes(id))id="accounts";curSec=id;
  document.querySelectorAll("#cp .csec").forEach(x=>x.classList.toggle("on",x.dataset.sec===id));
@@ -618,6 +627,8 @@ function rowHtml(s){
   s.niche?`<span class="badge">${esc(s.niche)}</span>`:"",
   s.star?`<span class="badge ok">★ Star</span>`:"",
   s.min_messages!=null?`<span class="badge">floor ${esc(s.min_messages)}</span>`:"",
+  s.yt_handle?(s.yt_url?`<a class="badge" href="${esc(s.yt_url)}" target="_blank" rel="noopener" style="text-decoration:none">YT: ${esc(s.yt_handle)}</a>`:`<span class="badge">YT: ${esc(s.yt_handle)}</span>`):"",
+  s.ig_handle?(s.ig_url?`<a class="badge" href="${esc(s.ig_url)}" target="_blank" rel="noopener" style="text-decoration:none">IG: ${esc(s.ig_handle)}</a>`:`<span class="badge">IG: ${esc(s.ig_handle)}</span>`):"",
  ].filter(Boolean).join(" ");
  const acts=`<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
   <button type="button" class="cbtn" data-a="toggle">${s.enabled?"Pause":"Resume"}</button>
@@ -631,6 +642,10 @@ function rowHtml(s){
    <div class="fld"><label>Niche</label>${nicheSel(s.niche||"")}</div>
    <div class="fld"><label>Chat floor / 5s</label><input type="number" class="sm" min="1" max="1000" value="${s.min_messages??""}" placeholder="default"></div>
    <div class="fld"><span class="lab">&nbsp;</span><label class="chk"><input type="checkbox" class="ss"${s.star?" checked":""}> Star streamer</label></div>
+   <div class="fld"><label>Streamer YT handle</label><input type="text" class="syth" value="${esc(s.yt_handle||"")}" placeholder="@handle"></div>
+   <div class="fld"><label>Streamer YT link</label><input type="url" class="sytu" value="${esc(s.yt_url||"")}" placeholder="https://youtube.com/@..."></div>
+   <div class="fld"><label>Streamer IG handle</label><input type="text" class="sigh" value="${esc(s.ig_handle||"")}" placeholder="@handle"></div>
+   <div class="fld"><label>Streamer IG link</label><input type="url" class="sigu" value="${esc(s.ig_url||"")}" placeholder="https://instagram.com/..."></div>
    <div class="csave" style="grid-column:1/-1;gap:8px"><button type="button" class="cbtn" data-a="save" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Save changes</button><button type="button" class="cbtn" data-a="cancel-edit">Cancel</button></div>
   </div>
  </td></tr>`:"";
@@ -671,11 +686,26 @@ async function loadStreams(quiet){const d=await j("/api/streams");streams=d.stre
 $("#st-filter").addEventListener("input",()=>{window.__force=true;renderStreams();window.__force=false});
 function langPick(selId,inId){const s=$(selId),i=$(inId);s.onchange=()=>{i.hidden=s.value!=="other";if(!i.hidden)i.focus()}}
 langPick("#sa-lang","#sa-lang2");langPick("#v-lang","#v-lang2");
+async function autoFillStreamCredit(urlSel,nameSel,ythSel,ytuSel,msgSel){
+ const u=(val(urlSel)||"").trim();if(!u||u.length<10)return;
+ try{
+  const r=await post("/api/streams/lookup",{url:u});
+  if(!r||!r.found)return;
+  if(r.name&&!val(nameSel).trim())$(nameSel).value=r.name;
+  if(r.yt_handle&&!val(ythSel).trim())$(ythSel).value=r.yt_handle;
+  if(r.yt_url&&!val(ytuSel).trim())$(ytuSel).value=r.yt_url;
+  msg(msgSel,"Auto-filled creator details from link.","ok");
+ }catch(e){}
+}
+$("#sa-url")?.addEventListener("change",()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-msg"));
+$("#sa-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-msg"),150));
+$("#v-url")?.addEventListener("change",()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-msg"));
+$("#v-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-msg"),150));
 const langVal=(selId,inId)=>{const v=val(selId);return v==="other"?val(inId).trim().toLowerCase():v};
 $("#st-add").onsubmit=async e=>{e.preventDefault();const b=$("#sa-btn");b.disabled=true;msg("#sa-msg","Adding...");
  try{const lang=langVal("#sa-lang","#sa-lang2");
-  const r=await post("/api/streams",{action:"add",url:val("#sa-url"),name:val("#sa-name"),lang,star:$("#sa-star").checked,min_messages:num("#sa-min"),niche:val("#sa-niche")});
-  msg("#sa-msg",r.message,"ok");["#sa-url","#sa-name","#sa-min"].forEach(s=>$(s).value="");$("#sa-star").checked=false;streams=r.streams;watcher=r.watcher||watcher;window.__force=true;renderStreams();window.__force=false}
+  const r=await post("/api/streams",{action:"add",url:val("#sa-url"),name:val("#sa-name"),lang,star:$("#sa-star").checked,min_messages:num("#sa-min"),niche:val("#sa-niche"),yt_handle:val("#sa-yth").trim(),yt_url:val("#sa-ytu").trim(),ig_handle:val("#sa-igh").trim(),ig_url:val("#sa-igu").trim()});
+  msg("#sa-msg",r.message,"ok");["#sa-url","#sa-name","#sa-min","#sa-yth","#sa-ytu","#sa-igh","#sa-igu"].forEach(s=>$(s).value="");$("#sa-star").checked=false;streams=r.streams;watcher=r.watcher||watcher;window.__force=true;renderStreams();window.__force=false}
  catch(err){msg("#sa-msg",err.message,"bad")}finally{b.disabled=false}};
 $("#st-body").addEventListener("input",()=>{});
 $("#st-body").addEventListener("change",e=>{if(e.target.classList.contains("sl")&&e.target.value==="__other"){const c=prompt("Language code (for example es):","");const v=(c||"").trim().toLowerCase();
@@ -691,7 +721,7 @@ $("#st-body").addEventListener("click",async e=>{const b=e.target.closest("butto
   try{const r=await post("/api/streams",{action:"delete",key});streams=r.streams;if(stEditKey===key)stEditKey="";toast(r.message);window.__force=true;renderStreams();window.__force=false}
   catch(err){toast(err.message,true)}return}
  if(act==="save"){b.disabled=true;
-  try{const r=await post("/api/streams",{action:"update",key,changes:{name:tr.querySelector(".sn").value,lang:tr.querySelector(".sl").value,niche:tr.querySelector(".sx").value,star:tr.querySelector(".ss").checked,min_messages:tr.querySelector(".sm").value===""?null:Number(tr.querySelector(".sm").value),enabled:s.enabled}});
+  try{const r=await post("/api/streams",{action:"update",key,changes:{name:tr.querySelector(".sn").value,lang:tr.querySelector(".sl").value,niche:tr.querySelector(".sx").value,star:tr.querySelector(".ss").checked,min_messages:tr.querySelector(".sm").value===""?null:Number(tr.querySelector(".sm").value),yt_handle:tr.querySelector(".syth").value.trim(),yt_url:tr.querySelector(".sytu").value.trim(),ig_handle:tr.querySelector(".sigh").value.trim(),ig_url:tr.querySelector(".sigu").value.trim(),enabled:s.enabled}});
    streams=r.streams;stEditKey="";toast(r.message||"Stream updated");window.__force=true;renderStreams();window.__force=false}
   catch(err){toast(err.message,true);b.disabled=false}}});
 
@@ -716,11 +746,16 @@ function jobHtml(x){const id=x.id||x.job_id||"",st=String(x.status||"queued").to
   <div class="fld"><label>Start (hh:mm:ss)</label><input type="text" class="ve-start" value="${esc(fmtSec(x.start))}" placeholder="00:00:00"></div>
   <div class="fld"><label>End (hh:mm:ss)</label><input type="text" class="ve-end" value="${esc(fmtSec(x.end))}" placeholder="end of video"></div>
   <div class="fld"><label>Max clips</label><input type="number" class="ve-max" min="1" max="50" value="${esc(x.max_clips||10)}"></div>
+  <div class="fld"><label>Streamer YT handle</label><input type="text" class="ve-yth" value="${esc(x.yt_handle||"")}" placeholder="@handle"></div>
+  <div class="fld"><label>Streamer YT link</label><input type="url" class="ve-ytu" value="${esc(x.yt_url||"")}" placeholder="https://youtube.com/@..."></div>
+  <div class="fld"><label>Streamer IG handle</label><input type="text" class="ve-igh" value="${esc(x.ig_handle||"")}" placeholder="@handle"></div>
+  <div class="fld"><label>Streamer IG link</label><input type="url" class="ve-igu" value="${esc(x.ig_url||"")}" placeholder="https://instagram.com/..."></div>
   <div class="csave" style="grid-column:1/-1;gap:8px"><button type="button" class="cbtn" data-save="${esc(id)}" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Save details</button><button type="button" class="cbtn" data-cancel-edit="${esc(id)}">Cancel</button></div>
  </div>`:"";
+ const credHtml=(x.yt_handle||x.ig_handle)?`<div class="help" style="margin-top:3px;display:flex;gap:8px;flex-wrap:wrap">Credit: ${x.yt_handle?(x.yt_url?`<a href="${esc(x.yt_url)}" target="_blank" rel="noopener" style="color:var(--acc-text)">YT ${esc(x.yt_handle)}</a>`:`YT ${esc(x.yt_handle)}`):""} ${x.ig_handle?(x.ig_url?`<a href="${esc(x.ig_url)}" target="_blank" rel="noopener" style="color:var(--acc-text)">IG ${esc(x.ig_handle)}</a>`:`IG ${esc(x.ig_handle)}`):""}</div>`:"";
  return `<div class="job"><div class="top"><div><b>${esc(x.name||x.streamer||"Past stream")}</b> <span class="badge ${k}">${esc(st)}</span> ${x.stage?`<span class="help">${esc(x.stage)}</span>`:""}</div>
  ${acts}</div>
- <div class="u">${esc(x.url||"")}</div>
+ <div class="u">${esc(x.url||"")}</div>${credHtml}
  ${running||p?`<div class="bar"><i style="width:${p}%"></i></div>`:""}
  <div class="help">${p?p+"% · ":""}${esc(made)} clip${made==1?"":"s"} made${x.max_clips?" of up to "+esc(x.max_clips):""}${x.start!=null||x.end!=null?` · range ${esc(fmtSec(x.start)||"00:00:00")}–${esc(fmtSec(x.end)||"end")}`:""}</div>
  ${x.error?`<div class="err">${esc(x.error)}</div>`:""}${editForm}</div>`}
@@ -732,8 +767,8 @@ async function loadVod(){clearTimeout(vodTimer);
   if(any&&!vodEditId&&document.body.classList.contains("cp"))vodTimer=setTimeout(loadVod,3000)}
  catch(e){$("#vod-jobs").innerHTML=`<div class="err">${esc(e.message)}</div>`}}
 $("#vod-form").onsubmit=async e=>{e.preventDefault();const b=$("#v-btn");b.disabled=true;msg("#v-msg","Queueing...");
- try{const r=await post("/api/vod",{url:val("#v-url").trim(),name:val("#v-name").trim(),lang:langVal("#v-lang","#v-lang2"),niche:val("#v-niche"),start:val("#v-start").trim(),end:val("#v-end").trim(),max_clips:num("#v-max")||10});
-  msg("#v-msg",r.message||"Queued","ok");$("#v-url").value="";loadVod()}catch(err){msg("#v-msg",err.message,"bad")}finally{b.disabled=false}};
+ try{const r=await post("/api/vod",{url:val("#v-url").trim(),name:val("#v-name").trim(),lang:langVal("#v-lang","#v-lang2"),niche:val("#v-niche"),start:val("#v-start").trim(),end:val("#v-end").trim(),max_clips:num("#v-max")||10,yt_handle:val("#v-yth").trim(),yt_url:val("#v-ytu").trim(),ig_handle:val("#v-igh").trim(),ig_url:val("#v-igu").trim()});
+  msg("#v-msg",r.message||"Queued","ok");["#v-url","#v-yth","#v-ytu","#v-igh","#v-igu"].forEach(s=>$(s).value="");loadVod()}catch(err){msg("#v-msg",err.message,"bad")}finally{b.disabled=false}};
 $("#vod-jobs").addEventListener("click",async e=>{
  const cb=e.target.closest("[data-cancel]");
  if(cb){cb.disabled=true;try{await post("/api/vod/"+encodeURIComponent(cb.dataset.cancel)+"/cancel",{});toast("Stop requested")}catch(err){toast(err.message,true)}loadVod();return}
@@ -751,7 +786,11 @@ $("#vod-jobs").addEventListener("click",async e=>{
    niche:box.querySelector(".ve-niche").value,
    start:box.querySelector(".ve-start").value.trim(),
    end:box.querySelector(".ve-end").value.trim(),
-   max_clips:Number(box.querySelector(".ve-max").value)||10
+   max_clips:Number(box.querySelector(".ve-max").value)||10,
+   yt_handle:box.querySelector(".ve-yth").value.trim(),
+   yt_url:box.querySelector(".ve-ytu").value.trim(),
+   ig_handle:box.querySelector(".ve-igh").value.trim(),
+   ig_url:box.querySelector(".ve-igu").value.trim()
   }});toast("Job details saved");vodEditId="";loadVod()}catch(err){toast(err.message,true);sb.disabled=false}return}
  const db=e.target.closest("[data-del]");
  if(db){const id=db.dataset.del;if(!confirm("Delete this past-stream job and its temp folder?"))return;db.disabled=true;

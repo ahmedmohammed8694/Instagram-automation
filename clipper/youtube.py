@@ -172,7 +172,9 @@ def build_body(cfg, clip: dict, acct: dict | None = None) -> dict:
         tags = None
     tags = list(tags) if tags else list(yt.tags)
     lang = ay.get("default_language") or getattr(yt, "default_language", "en")
-    return {"snippet": {"title": clip["title"][:100], "description": _clean_desc(clip.get("description")), "tags": tags,
+    from . import export
+    desc = export.append_credit(_clean_desc(clip.get("description")), cfg, clip)
+    return {"snippet": {"title": clip["title"][:100], "description": desc[:4900], "tags": tags,
                         "categoryId": str(ay.get("category_id") or yt.category_id), "defaultLanguage": lang,
                         "defaultAudioLanguage": lang},
             "status": {"privacyStatus": ay.get("privacy") or yt.privacy, "selfDeclaredMadeForKids": False}}

@@ -366,8 +366,8 @@ def own_media_stats(cfg, acct: dict, limit: int = 25) -> dict:
 
 # ---------------------------------------------------------------- caption
 def build_caption(clip: dict, cfg=None) -> str:
-    """export.social_caption, safely trimmed to Instagram's limits (2,200 chars, 30 hashtags)."""
-    cap = export.social_caption(clip, cfg)
+    """export.social_caption + creator credit/original link, safely trimmed to Instagram's limits (2,200 chars, 30 hashtags)."""
+    cap = export.append_credit(export.social_caption(clip, cfg), cfg, clip)
     seen = 0
 
     def keep(m):

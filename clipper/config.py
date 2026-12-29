@@ -589,6 +589,24 @@ def clean_stream_fields(fields: dict, partial: bool = False) -> dict:
             out["niche"] = nv.strip().lower()
         else:
             raise ValueError("niche must be a pack id like gaming or podcast, or auto")
+    for k in ("yt_handle", "ig_handle"):
+        if k in fields:
+            val = fields[k]
+            if val is None or val == "":
+                out[k] = None
+            elif isinstance(val, str):
+                s = re.sub(r"[\x00-\x1f\x7f]", "", val).strip()[:80]
+                out[k] = s or None
+    for k in ("yt_url", "ig_url"):
+        if k in fields:
+            val = fields[k]
+            if val is None or val == "":
+                out[k] = None
+            elif isinstance(val, str):
+                s = val.strip()[:300]
+                if s and not re.match(r"^https?://", s, re.IGNORECASE):
+                    s = "https://" + s
+                out[k] = s or None
     if "star" in fields:
         if not isinstance(fields["star"], bool):
             raise ValueError("star must be true or false")
