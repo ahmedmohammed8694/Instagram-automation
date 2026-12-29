@@ -285,9 +285,9 @@ def lookup_reel_meta(cfg, raw_url: str) -> dict[str, Any]:
                 base.update(own_match)
                 return base
             base["note"] = (
-                "Link is valid and ready to analyze. Auto-preview needs Meta App Review for "
-                "\"Meta oEmbed Read\" (API Error #10). You can optionally fill title/creator/views below "
-                "or click Analyze right away."
+                "Link is valid — no error blocking you. Third-party auto-preview is disabled by Meta until "
+                "your app passes \"Meta oEmbed Read\" App Review. Alternative: click Analyze right away, "
+                "or paste the reel's title/creator/caption below (optional)."
             )
         elif code in (400, 401, 403):
             base["note"] = (
@@ -312,7 +312,7 @@ def _lookup_own_ig_reel(cfg, shortcode: str) -> dict[str, Any] | None:
         for acct in accounts.list(cfg, platform="instagram"):
             if not acct.get("enabled", True):
                 continue
-            res = instagram.own_media_stats(cfg, acct, limit=30)
+            res = instagram.own_media_stats(cfg, acct, limit=50)
             for m in res.get("media") or []:
                 perm = str(m.get("permalink") or "")
                 if f"/{sc}/" in perm or perm.rstrip("/").endswith(f"/{sc}"):
