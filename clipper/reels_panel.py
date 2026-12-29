@@ -79,6 +79,7 @@ HTML = r"""
  </header>
  <div class="cbody">
   <div class="rl-acct-bar" id="rl-acct-bar">Loading connected accounts…</div>
+  <div class="rl-acct-bar" id="rl-ig-live" style="justify-content:space-between;gap:10px" hidden></div>
 
   <div class="rl-tabs" role="tablist" aria-label="Reels workflow">
    <button type="button" class="rl-tab on" role="tab" data-rltab="samples" aria-selected="true">1. Sample Reels</button>
@@ -188,6 +189,55 @@ HTML = r"""
   <!-- Sub-section 3: Find Similar -->
   <div class="rl-pane" id="rl-pane-similar" data-rlpane="similar">
    <div class="help">Searches <b>only legal sources</b>: 1) your own videos, 2) Creative Commons (CC BY), and 3) your Approved Creators list. Selected downloads are saved to <code>data/reels/downloads</code> with license records and run through your existing Look (9:16, &lt;60s), Watermark, and Sound settings.</div>
+
+   <div class="sub">
+    <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+     <h3>Instagram Discovery &amp; Trend View <span class="badge" id="rl-ig-htq">Hashtag quota: —/30</span></h3>
+     <button type="button" class="cbtn" id="rl-igd-btn" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Find similar (IG API)</button>
+    </div>
+    <div class="help" style="margin-bottom:8px">Official <b>Business Discovery</b> (public Business/Creator accounts, returns views) &amp; <b>Hashtag Search</b> (30 unique hashtags / 7 days, cached; views show as <i>Not available</i>). No scraping.</div>
+    <div class="cgrid">
+     <div class="fld"><label>Creator handles (comma-separated)</label><input type="text" id="rl-igd-handles" placeholder="e.g. soulgame29, ma.techpvt"></div>
+     <div class="fld"><label>Hashtags (comma-separated)</label><input type="text" id="rl-igd-tags" placeholder="e.g. #bgmi, #gaming, #reels"></div>
+     <div class="fld" style="grid-column:1/-1"><label>Match keywords (comma-separated)</label><input type="text" id="rl-igd-kws" placeholder="e.g. clutch, headshot, tips"></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-top:8px">
+     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input type="text" id="rl-igd-filter" class="cp-in" style="width:190px" placeholder="Filter caption/handle…">
+      <select id="rl-igd-sort" class="cp-in">
+       <option value="score">Sort: Match score</option>
+       <option value="vpd">Sort: Views / day</option>
+       <option value="er">Sort: Engagement %</option>
+       <option value="median">Sort: vs Creator median</option>
+       <option value="likes">Sort: Likes</option>
+       <option value="date">Sort: Post date</option>
+      </select>
+     </div>
+     <span class="cmsg" id="rl-igd-msg"></span>
+    </div>
+    <div style="overflow-x:auto;margin-top:10px">
+     <table class="rl-tbl" style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead>
+       <tr>
+        <th style="text-align:left;padding:6px;border-bottom:1px solid var(--line2)">Creator / Post</th>
+        <th style="text-align:left;padding:6px;border-bottom:1px solid var(--line2)">Hook &amp; Hashtags</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">Views</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">Likes</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">Cmts</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">Views/day</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">vs Median</th>
+        <th style="text-align:left;padding:6px;border-bottom:1px solid var(--line2)">Len / Audio</th>
+        <th style="text-align:right;padding:6px;border-bottom:1px solid var(--line2)">Score</th>
+        <th style="text-align:left;padding:6px;border-bottom:1px solid var(--line2)">Save</th>
+       </tr>
+      </thead>
+      <tbody id="rl-igd-body"><tr><td colspan="10" class="help" style="padding:10px">Enter creator handles or hashtags and click <b>Find similar (IG API)</b>.</td></tr></tbody>
+     </table>
+    </div>
+    <div style="display:flex;justify-content:center;margin-top:8px">
+     <button type="button" class="cbtn" id="rl-igd-more" hidden>Load more</button>
+    </div>
+   </div>
 
    <div class="sub">
     <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
@@ -472,6 +522,28 @@ async function fetchRowMeta(idx){
  }
 }
 
+let rlActiveIgId="";
+async function loadIgStatus(acctId){
+ const box=R$("#rl-ig-live");if(!box)return;
+ if(acctId!==undefined)rlActiveIgId=acctId;
+ box.hidden=false;box.innerHTML='<span>Checking Instagram profile &amp; live 24h limit…</span>';
+ try{
+  const d=await rFetch("/api/reels/ig-status"+(rlActiveIgId?"?account="+encodeURIComponent(rlActiveIgId):""));
+  rlActiveIgId=d.account_id||"";
+  const profs=d.profiles||[];
+  const sel=profs.length>1
+   ? `<select id="rl-ig-sel" style="background:var(--field);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 6px;font:inherit;font-size:12px">${profs.map(p=>`<option value="${rEsc(p.id)}"${p.id===rlActiveIgId?" selected":""}>${rEsc(p.profile_name)}${p.handle?" ("+rEsc(p.handle)+")":""}</option>`).join("")}</select>`
+   : (d.profile_name?`<b>${rEsc(d.profile_name)}</b>${d.handle?" <span class='help'>("+rEsc(d.handle)+")</span>":""}`:"");
+  const stBadge=d.status==="connected"?"ok":(d.status==="rate_limited"?"warn":"bad");
+  const qText=(d.quota_used!=null&&d.quota_total!=null)?` · 24h limit: <b>${d.quota_used}/${d.quota_total}</b>`:"";
+  const fixLink=(d.status!=="connected"&&d.status!=="rate_limited")?` <a href="#settings/accounts">Fix in Accounts</a>`:"";
+  box.innerHTML=`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>Active IG:</span>${sel}<span class="badge ${stBadge}">${rEsc(d.status)}</span><span>${rEsc(d.message||"")}${qText}</span>${fixLink}</div><button type="button" class="cbtn" id="rl-ig-chk" style="padding:4px 9px;font-size:12px">Check connection</button>`;
+  const sEl=R$("#rl-ig-sel");if(sEl)sEl.onchange=()=>loadIgStatus(sEl.value);
+  const cEl=R$("#rl-ig-chk");if(cEl)cEl.onclick=()=>loadIgStatus(rlActiveIgId);
+ }catch(e){
+  box.innerHTML=`<span class="cmsg bad">Could not check Instagram status: ${rEsc(e.message)}</span>`;
+ }
+}
 function renderAcctBar(){
  const bar=R$("#rl-acct-bar");if(!bar)return;
  const a=rlState.accounts||{};
@@ -946,6 +1018,8 @@ async function loadReels(){
   renderAnalysisHistory();renderCreators();renderMatches();renderReviewQueue();renderSchedule();renderPerformance();
   if((d.analyses||[]).length)renderReport(d.analyses[0]);
   if(!rlRows.length){rlRows=[emptyRow(),emptyRow()];renderRows()}
+  loadIgStatus();
+  loadIgHashtagQuota();
  }catch(err){rMsg(err.message,"bad")}
 }
 
@@ -1026,6 +1100,95 @@ const cmF=R$("#rl-cm-filter");if(cmF)cmF.addEventListener("change",renderComment
 const navLink=document.querySelector('#cp-nav a[data-sec="reels"]');
 if(navLink)navLink.addEventListener("click",()=>{if(!rlLoaded)loadReels()});
 window.addEventListener("hashchange",()=>{if(location.hash==="#settings/reels")loadReels()});
+
+// ---------- Step 4 & 5: Official Instagram Discovery & Trend View UI
+let rlIgdRows=[], rlIgdOffset=0, rlIgdHasMore=false;
+const naVal=v=>(v===null||v===undefined||v==="")?'<span class="help" style="margin:0">Not available</span>':rEsc(typeof v==="number"?v.toLocaleString():v);
+async function loadIgHashtagQuota(){
+ const el=R$("#rl-ig-htq");if(!el)return;
+ try{
+  const d=await rFetch("/api/reels/hashtag-quota"+(rlActiveIgId?"?account="+encodeURIComponent(rlActiveIgId):""));
+  const q=d.quota||{};
+  if(q.used_7d!=null)el.textContent=`Hashtag quota: ${q.used_7d}/${q.limit_7d||30} (7d)`;
+ }catch(e){}
+}
+function renderIgdTable(){
+ const tb=R$("#rl-igd-body");if(!tb)return;
+ const q=(R$("#rl-igd-filter")?.value||"").trim().toLowerCase();
+ const sort=R$("#rl-igd-sort")?.value||"score";
+ let rows=[...rlIgdRows];
+ if(q)rows=rows.filter(r=>(String(r.creator_handle||"")+" "+String(r.caption||"")+" "+(r.hashtags||[]).join(" ")).toLowerCase().includes(q));
+ if(sort==="vpd")rows.sort((a,b)=>(b.views_per_day??-1)-(a.views_per_day??-1));
+ else if(sort==="er")rows.sort((a,b)=>(b.engagement_rate??-1)-(a.engagement_rate??-1));
+ else if(sort==="median")rows.sort((a,b)=>(b.vs_creator_median??-1)-(a.vs_creator_median??-1));
+ else if(sort==="likes")rows.sort((a,b)=>(b.likes??-1)-(a.likes??-1));
+ else if(sort==="date")rows.sort((a,b)=>String(b.timestamp||"").localeCompare(String(a.timestamp||"")));
+ else rows.sort((a,b)=>(b.match_score??0)-(a.match_score??0));
+ if(!rows.length){tb.innerHTML='<tr><td colspan="10" class="help" style="padding:10px">No matching results.</td></tr>';return}
+ tb.innerHTML=rows.map(r=>{
+  const dt=r.timestamp?String(r.timestamp).slice(0,10):"Not available";
+  const link=r.permalink?`<a href="${rEsc(r.permalink)}" target="_blank" rel="noopener" style="color:var(--acc-text)">Open ↗</a>`:naVal(null);
+  const hook=r.hook?rEsc(r.hook.slice(0,70)):'<span class="help" style="margin:0">Not available</span>';
+  const tags=(r.hashtags||[]).slice(0,5).map(t=>`<span class="rl-chip">${rEsc(t)}</span>`).join(" ");
+  const why=(r.match_reasons||[]).join(" · ");
+  const med=r.vs_creator_median!=null?r.vs_creator_median.toFixed(2)+"×":naVal(null);
+  const la=`${r.length_s!=null?r.length_s+"s":"N/A"} / ${r.audio?"Yes":"Not available"}`;
+  return `<tr style="border-bottom:1px solid var(--line2)">
+   <td style="padding:7px 6px;vertical-align:top"><b>${r.creator_handle?rEsc(r.creator_handle):'Not available'}</b><br>${link}<br><span class="help">${rEsc(dt)}</span></td>
+   <td style="padding:7px 6px;vertical-align:top;max-width:260px">${hook}<div style="margin-top:3px;display:flex;flex-wrap:wrap;gap:3px">${tags}</div><div class="help" style="margin-top:3px">${rEsc(why)}</div></td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top">${naVal(r.views)}</td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top">${naVal(r.likes)}</td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top">${naVal(r.comments)}</td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top">${naVal(r.views_per_day)}</td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top">${med}</td>
+   <td style="padding:7px 6px;vertical-align:top;white-space:nowrap">${rEsc(la)}</td>
+   <td style="padding:7px 6px;text-align:right;vertical-align:top"><b>${rEsc(r.match_score??0)}</b></td>
+   <td style="padding:7px 6px;vertical-align:top"><button type="button" class="cbtn" style="padding:3px 8px;font-size:11px" data-igdsave="${rEsc(r.id)}">Save</button></td>
+  </tr>`;
+ }).join("");
+ const more=R$("#rl-igd-more");if(more)more.hidden=!rlIgdHasMore;
+}
+async function runIgDiscover(append){
+ const btn=R$("#rl-igd-btn"), msgEl=R$("#rl-igd-msg");
+ const split=s=>String(s||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean);
+ const handles=split(R$("#rl-igd-handles")?.value);
+ const hashtags=split(R$("#rl-igd-tags")?.value);
+ const keywords=split(R$("#rl-igd-kws")?.value);
+ if(!handles.length&&!hashtags.length){if(msgEl){msgEl.textContent="Enter at least one creator handle or hashtag.";msgEl.className="cmsg bad"}return}
+ if(!append){rlIgdOffset=0;rlIgdRows=[]}
+ if(btn)btn.disabled=true;
+ if(msgEl){msgEl.textContent="Searching official Instagram API…";msgEl.className="cmsg"}
+ try{
+  const d=await rPost("/api/reels/discover",{account_id:rlActiveIgId,handles,hashtags,keywords,offset:rlIgdOffset,page_size:20});
+  rlIgdRows=append?rlIgdRows.concat(d.results||[]):(d.results||[]);
+  rlIgdOffset=rlIgdRows.length;rlIgdHasMore=!!d.has_more;
+  renderIgdTable();loadIgHashtagQuota();
+  const noteTxt=(d.notes||[]).length?" ("+d.notes.join("; ")+")":"";
+  if(msgEl){msgEl.textContent=`Showing ${rlIgdRows.length} of ${d.total||0} result(s)${noteTxt}`;msgEl.className="cmsg ok"}
+ }catch(e){
+  if(msgEl){msgEl.textContent=e.message;msgEl.className="cmsg bad"}
+ }finally{if(btn)btn.disabled=false}
+}
+R$("#rl-igd-btn")?.addEventListener("click",()=>runIgDiscover(false));
+R$("#rl-igd-more")?.addEventListener("click",()=>runIgDiscover(true));
+R$("#rl-igd-filter")?.addEventListener("input",renderIgdTable);
+R$("#rl-igd-sort")?.addEventListener("change",renderIgdTable);
+R$("#rl-igd-body")?.addEventListener("click",async e=>{
+ const sb=e.target.closest("[data-igdsave]");if(!sb)return;
+ const row=rlIgdRows.find(x=>x.id===sb.dataset.igdsave);if(!row)return;
+ sb.disabled=true;
+ try{
+  await rPost("/api/reels/save-record",{
+   source_creator_handle:row.creator_handle||"Unknown creator",
+   our_profile_name:rlActiveIgId||"connected-account",
+   source_url:row.permalink,
+   permission_status:"research_only",
+   media_url:row.media_url||"",
+   title:row.hook||row.caption||"Saved Reel",
+  });
+  sb.textContent="Saved";
+ }catch(err){sb.disabled=false;rMsg(err.message,"bad")}
+});
 if(location.hash==="#settings/reels")loadReels();
 })();
 """

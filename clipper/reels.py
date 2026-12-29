@@ -492,6 +492,96 @@ def account_status(cfg) -> dict[str, Any]:
     }
 
 
+def instagram_profile_status(cfg, account_id: str = "") -> dict[str, Any]:
+    """Check one or all connected Instagram accounts: refresh token if needed, read live publishing limit,
+    and return a helpful status/error message without ever exposing tokens."""
+    from . import instagram
+    ig_accts = accounts.list(cfg, platform="instagram")
+    if not ig_accts:
+        return {
+            "ok": True,
+            "status": "not_connected",
+            "account_id": "",
+            "profile_name": "",
+            "handle": "",
+            "quota_used": None,
+            "quota_total": None,
+            "quota_remaining": None,
+            "message": "No Instagram account connected. Go to Settings → Accounts to connect a Business or Creator account linked to a Facebook Page.",
+            "profiles": [],
+        }
+
+    profiles: list[dict[str, Any]] = []
+    for acct in ig_accts:
+        pub = accounts.public(cfg, acct)
+        aid = str(pub.get("id") or "")
+        pname = str(pub.get("name") or aid)
+        handle = str(pub.get("handle") or "")
+        entry: dict[str, Any] = {
+            "id": aid,
+            "profile_name": pname,
+            "handle": handle,
+            "enabled": bool(pub.get("enabled", True)),
+            "status": "connected",
+            "quota_used": None,
+            "quota_total": None,
+            "quota_remaining": None,
+            "message": "Connected via official Instagram Graph API.",
+        }
+        if not entry["enabled"]:
+            entry["status"] = "disabled"
+            entry["message"] = "Account is disabled in Settings → Accounts."
+            profiles.append(entry)
+            continue
+        try:
+            _a, conn = instagram._need(cfg, acct)
+            instagram.ensure_fresh_connection(cfg, conn)
+            used, total = instagram.quota_for(cfg, acct)
+            entry["quota_used"] = int(used)
+            entry["quota_total"] = int(total)
+            entry["quota_remaining"] = max(0, int(total) - int(used))
+            entry["message"] = f"Connected · Live 24h limit: {used}/{total} used ({entry['quota_remaining']} left)."
+        except instagram.IGAuthError as e:
+            low = str(e).lower()
+            if "expired" in low or "invalid" in low or "190" in low or "102" in low:
+                entry["status"] = "token_expired"
+                entry["message"] = (
+                    f"Token expired or revoked for {pname}. Go to Settings → Accounts → Reconnect Meta "
+                    "to generate a fresh long-lived token."
+                )
+            else:
+                entry["status"] = "permission_needed"
+                entry["message"] = (
+                    f"Missing Instagram permission for {pname}. Required: {instagram.PERMISSIONS}. "
+                    "Reconnect in Settings → Accounts and approve all requested permissions."
+                )
+        except instagram.IGRateLimit as e:
+            entry["status"] = "rate_limited"
+            entry["message"] = f"Instagram rate limit reached for {pname}: {str(e)[:180]}"
+        except instagram.SetupNeeded as e:
+            entry["status"] = "not_connected"
+            entry["message"] = str(e)[:220]
+        except Exception as e:  # noqa: BLE001
+            entry["status"] = "error"
+            entry["message"] = f"Could not verify {pname}: {e.__class__.__name__}: {str(e)[:160]}"
+        profiles.append(entry)
+
+    sel_id = str(account_id or "").strip()
+    active = next((p for p in profiles if p["id"] == sel_id), None) or profiles[0]
+    return {
+        "ok": True,
+        "account_id": active["id"],
+        "profile_name": active["profile_name"],
+        "handle": active["handle"],
+        "status": active["status"],
+        "quota_used": active["quota_used"],
+        "quota_total": active["quota_total"],
+        "quota_remaining": active["quota_remaining"],
+        "message": active["message"],
+        "profiles": profiles,
+    }
+
+
 def overview(cfg) -> dict[str, Any]:
     """Full state payload for the Reels tab (Stage 1 + Stage 2)."""
     return {
@@ -627,26 +717,32 @@ def _fallback_report(ref_set: dict[str, Any], note: str) -> dict[str, Any]:
 def _performance_feedback_summary(cfg) -> str:
     """Summarize actual performance results so future analyses and captions improve over time."""
     perf = _read_json(_file(cfg, "performance.json"), None)
-    if not isinstance(perf, dict):
-        return ""
     bits: list[str] = []
-    best = perf.get("best_post")
-    if isinstance(best, dict) and best.get("title"):
-        bits.append(
-            f"Best past post ({best.get('platform', '')}): \"{str(best.get('title'))[:80]}\" "
-            f"({best.get('views', 0)} views, {best.get('likes', 0)} likes, {best.get('comments', 0)} comments)"
-        )
-    worst = perf.get("worst_post")
-    if isinstance(worst, dict) and worst.get("title") and worst.get("id") != (best or {}).get("id"):
-        bits.append(
-            f"Lowest past post ({worst.get('platform', '')}): \"{str(worst.get('title'))[:80]}\" "
-            f"({worst.get('views', 0)} views)"
-        )
-    actual = perf.get("best_times_actual") or []
-    if actual:
-        labels = [str(s.get("time_label") or "") for s in actual[:3] if s.get("time_label")]
-        if labels:
-            bits.append("Best posting times by actual results: " + ", ".join(labels))
+    if isinstance(perf, dict):
+        best = perf.get("best_post")
+        if isinstance(best, dict) and best.get("title"):
+            bits.append(
+                f"Best past post ({best.get('platform', '')}): \"{str(best.get('title'))[:80]}\" "
+                f"({best.get('views', 0)} views, {best.get('likes', 0)} likes, {best.get('comments', 0)} comments)"
+            )
+        worst = perf.get("worst_post")
+        if isinstance(worst, dict) and worst.get("title") and worst.get("id") != (best or {}).get("id"):
+            bits.append(
+                f"Lowest past post ({worst.get('platform', '')}): \"{str(worst.get('title'))[:80]}\" "
+                f"({worst.get('views', 0)} views)"
+            )
+        actual = perf.get("best_times_actual") or []
+        if actual:
+            labels = [str(s.get("time_label") or "") for s in actual[:3] if s.get("time_label")]
+            if labels:
+                bits.append("Best posting times by actual results: " + ", ".join(labels))
+    try:
+        from . import analytics
+        ab = analytics.prompt_feedback_block(cfg, max_chars=1200)
+        if ab:
+            bits.append(ab.strip())
+    except Exception:  # noqa: BLE001
+        pass
     return "\n".join(bits)
 
 
@@ -1741,6 +1837,12 @@ def schedule_item(cfg, item_id: str, scheduled_for: str = "", platforms: list[st
             raise ReelsError("Video item not found.")
         if item.get("review_status") != "approved":
             raise ReelsError("Approve this video in Review Queue before scheduling. Nothing posts without your approval.")
+        lic = str(item.get("license") or item.get("permission_status") or "").strip().lower()
+        if lic not in VALID_LICENSES:
+            raise ReelsError(
+                "Blocked: this video has no reuse permission (license/permission_status must be owned, "
+                "written_permission, or creative_commons). Other creators' videos are for research only."
+            )
         data = _load_schedule_unlocked(cfg)
         when = str(scheduled_for or "").strip() or _suggest_next_slot(cfg, data)
         _check_spacing(data, when)
@@ -1793,10 +1895,17 @@ def cancel_post(cfg, post_id: str) -> bool:
 
 def _publish_one_platform(cfg, item: dict[str, Any], platform: str) -> str:
     """Post to Instagram Reels or YouTube Shorts via existing official API helpers."""
+    lic = str(item.get("license") or item.get("permission_status") or "").strip().lower()
+    if lic not in VALID_LICENSES:
+        raise RuntimeError(
+            "Blocked: video lacks reuse permission (owned / written_permission / creative_commons required)."
+        )
     media_path = get_item_media(cfg, item["id"], "prepared")
     if not media_path or not media_path.exists():
         raise RuntimeError("Prepared video file not found in data/reels/downloads/.")
     copy = item.get("copy") or {}
+    cover_s = copy.get("cover_frame_s")
+    thumb_ms = int(float(cover_s) * 1000) if isinstance(cover_s, (int, float)) and cover_s >= 0 else None
     clip_like = {
         "id": item["id"],
         "video": str(media_path),
@@ -1807,8 +1916,11 @@ def _publish_one_platform(cfg, item: dict[str, Any], platform: str) -> str:
         "tags": copy.get("yt_tags") or copy.get("keywords") or [],
         "made_for_kids": bool(copy.get("yt_made_for_kids", False)),
         "visibility": copy.get("yt_visibility") or "public",
-        "share_to_feed": True,
+        "share_to_feed": bool(copy.get("share_to_feed", True)),
         "share_to_facebook": bool(copy.get("share_to_facebook", False)),
+        "cover_url": str(copy.get("cover_url") or ""),
+        "thumb_offset": thumb_ms,
+        "trial_graduation": str(copy.get("trial_graduation") or ""),
     }
     if platform == "instagram":
         from . import instagram
@@ -2178,6 +2290,104 @@ def start_background_worker(cfg, poll_seconds: float = 30.0) -> tuple[threading.
     return stop_event, t
 
 
+# ---------------------------------------------------------------------------
+# Step 6: Labeled save record & Step 8: Best time to post (with general fallback)
+# ---------------------------------------------------------------------------
+
+def save_labeled_record(cfg, payload: dict[str, Any]) -> dict[str, Any]:
+    """Save a video/brief research record with mandatory attribution & permission labels.
+    Gracefully records unavailable media_url without scraping or failing."""
+    source_url = _safe_http_url(payload.get("source_url"))
+    if not source_url:
+        raise ReelsError("A valid https:// source_url is required.")
+    source_handle = " ".join(str(payload.get("source_creator_handle") or "").split())[:100] or "Unknown creator"
+    our_profile = " ".join(str(payload.get("our_profile_name") or "").split())[:100] or "Unspecified profile"
+    perm = str(payload.get("permission_status") or "research_only").strip().lower()
+    if perm not in (*VALID_LICENSES, "research_only"):
+        raise ReelsError("permission_status must be owned, written_permission, creative_commons, or research_only.")
+    media_url = _safe_http_url(payload.get("media_url"))
+    can_download = bool(media_url and perm in VALID_LICENSES)
+    rec = {
+        "id": f"sv-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}",
+        "source_creator_handle": source_handle,
+        "our_profile_name": our_profile,
+        "source_url": source_url,
+        "permission_status": perm,
+        "eligible_to_post": perm in VALID_LICENSES,
+        "download_status": "eligible" if can_download else ("blocked_research_only" if perm == "research_only" else "unavailable"),
+        "download_note": (
+            "Media URL available and reuse permission recorded." if can_download
+            else ("Saved for research only — upload your own video to post." if perm == "research_only"
+                  else "Video file URL not available from the official API (downloads off or licensed audio). Permalink saved.")
+        ),
+        "title": " ".join(str(payload.get("title") or "").split())[:160],
+        "saved_at": _now_iso(),
+    }
+    with _LOCK:
+        path = _file(cfg, "saved_records.json")
+        data = _read_json(path, {"records": []})
+        rows = data.get("records") if isinstance(data, dict) else []
+        rows.append(rec)
+        _write_json_atomic(path, {"version": 1, "updated_at": _now_iso(), "records": rows[-100:]})
+    return rec
+
+
+def suggest_best_times(cfg, tz_name: str | None = None, min_posts: int = 3) -> dict[str, Any]:
+    """Suggest 3 posting times per week in the user's time zone from actual own insights/history.
+    If data is too thin (< min_posts), return clearly labelled general starting times.
+    Never promises more engagement."""
+    tzn, _tz = _safe_tz(tz_name)
+    aud = _read_json(_file(cfg, "audience.json"), {})
+    actual = (aud.get("actual_best_slots") if isinstance(aud, dict) else None) or []
+    ig_slots = ((aud.get("instagram") or {}).get("best_slots") if isinstance(aud, dict) else None) or []
+    yt_slots = ((aud.get("youtube") or {}).get("best_slots") if isinstance(aud, dict) else None) or []
+    combined = actual or ig_slots or yt_slots
+    total_samples = sum(int(s.get("sample_count") or 0) for s in combined)
+
+    if len(combined) >= 1 and total_samples >= min_posts:
+        out = []
+        for s in combined[:3]:
+            cnt = int(s.get("sample_count") or 0)
+            out.append({
+                "time_label": s.get("time_label") or "",
+                "timezone": tzn,
+                "is_general": False,
+                "sample_count": cnt,
+                "explanation": f"Based on {cnt} past post(s) in this slot from your own account data (not a guarantee of results).",
+            })
+        return {
+            "ok": True,
+            "timezone": tzn,
+            "is_general": False,
+            "total_samples": total_samples,
+            "slots": out,
+        }
+
+    # General starting times when account history is too thin
+    general = [
+        {"day": "Tue", "hour": 19, "time_label": "Tue 7:00 PM"},
+        {"day": "Thu", "hour": 20, "time_label": "Thu 8:00 PM"},
+        {"day": "Sat", "hour": 12, "time_label": "Sat 12:00 PM"},
+    ]
+    return {
+        "ok": True,
+        "timezone": tzn,
+        "is_general": True,
+        "total_samples": total_samples,
+        "note": "General starting times (not enough past post data yet). These will automatically adapt as you post and refresh insights.",
+        "slots": [
+            {
+                "time_label": g["time_label"],
+                "timezone": tzn,
+                "is_general": True,
+                "sample_count": 0,
+                "explanation": "General starting time (insufficient account history; not a guarantee of results).",
+            }
+            for g in general
+        ],
+    }
+
+
 def send_comment_reply(cfg, comment_id: str, reply_text: str) -> dict[str, Any]:
     """Send a user-approved comment reply via official API."""
     text = str(reply_text or "").strip()
@@ -2296,3 +2506,101 @@ def start_background_worker(cfg, poll_seconds: float = 30.0) -> tuple[threading.
     t = threading.Thread(target=_loop, name="reels-scheduler", daemon=True)
     t.start()
     return stop_event, t
+
+
+# ---------------------------------------------------------------------------
+# Step 6: Labeled save record & Step 8: Best time to post (with general fallback)
+# ---------------------------------------------------------------------------
+
+def save_labeled_record(cfg, payload: dict[str, Any]) -> dict[str, Any]:
+    """Save a video/brief research record with mandatory attribution & permission labels.
+    Gracefully records unavailable media_url without scraping or failing."""
+    source_url = _safe_http_url(payload.get("source_url"))
+    if not source_url:
+        raise ReelsError("A valid https:// source_url is required.")
+    source_handle = " ".join(str(payload.get("source_creator_handle") or "").split())[:100] or "Unknown creator"
+    our_profile = " ".join(str(payload.get("our_profile_name") or "").split())[:100] or "Unspecified profile"
+    perm = str(payload.get("permission_status") or "research_only").strip().lower()
+    if perm not in (*VALID_LICENSES, "research_only"):
+        raise ReelsError("permission_status must be owned, written_permission, creative_commons, or research_only.")
+    media_url = _safe_http_url(payload.get("media_url"))
+    can_download = bool(media_url and perm in VALID_LICENSES)
+    rec = {
+        "id": f"sv-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}",
+        "source_creator_handle": source_handle,
+        "our_profile_name": our_profile,
+        "source_url": source_url,
+        "permission_status": perm,
+        "eligible_to_post": perm in VALID_LICENSES,
+        "download_status": "eligible" if can_download else ("blocked_research_only" if perm == "research_only" else "unavailable"),
+        "download_note": (
+            "Media URL available and reuse permission recorded." if can_download
+            else ("Saved for research only — upload your own video to post." if perm == "research_only"
+                  else "Video file URL not available from the official API (downloads off or licensed audio). Permalink saved.")
+        ),
+        "title": " ".join(str(payload.get("title") or "").split())[:160],
+        "saved_at": _now_iso(),
+    }
+    with _LOCK:
+        path = _file(cfg, "saved_records.json")
+        data = _read_json(path, {"records": []})
+        rows = data.get("records") if isinstance(data, dict) else []
+        rows.append(rec)
+        _write_json_atomic(path, {"version": 1, "updated_at": _now_iso(), "records": rows[-100:]})
+    return rec
+
+
+def suggest_best_times(cfg, tz_name: str | None = None, min_posts: int = 3) -> dict[str, Any]:
+    """Suggest 3 posting times per week in the user's time zone from actual own insights/history.
+    If data is too thin (< min_posts), return clearly labelled general starting times.
+    Never promises more engagement."""
+    tzn, _tz = _safe_tz(tz_name)
+    aud = _read_json(_file(cfg, "audience.json"), {})
+    actual = (aud.get("actual_best_slots") if isinstance(aud, dict) else None) or []
+    ig_slots = ((aud.get("instagram") or {}).get("best_slots") if isinstance(aud, dict) else None) or []
+    yt_slots = ((aud.get("youtube") or {}).get("best_slots") if isinstance(aud, dict) else None) or []
+    combined = actual or ig_slots or yt_slots
+    total_samples = sum(int(s.get("sample_count") or 0) for s in combined)
+
+    if len(combined) >= 1 and total_samples >= min_posts:
+        out = []
+        for s in combined[:3]:
+            cnt = int(s.get("sample_count") or 0)
+            out.append({
+                "time_label": s.get("time_label") or "",
+                "timezone": tzn,
+                "is_general": False,
+                "sample_count": cnt,
+                "explanation": f"Based on {cnt} past post(s) in this slot from your own account data (not a guarantee of results).",
+            })
+        return {
+            "ok": True,
+            "timezone": tzn,
+            "is_general": False,
+            "total_samples": total_samples,
+            "slots": out,
+        }
+
+    # General starting times when account history is too thin
+    general = [
+        {"day": "Tue", "hour": 19, "time_label": "Tue 7:00 PM"},
+        {"day": "Thu", "hour": 20, "time_label": "Thu 8:00 PM"},
+        {"day": "Sat", "hour": 12, "time_label": "Sat 12:00 PM"},
+    ]
+    return {
+        "ok": True,
+        "timezone": tzn,
+        "is_general": True,
+        "total_samples": total_samples,
+        "note": "General starting times (not enough past post data yet). These will automatically adapt as you post and refresh insights.",
+        "slots": [
+            {
+                "time_label": g["time_label"],
+                "timezone": tzn,
+                "is_general": True,
+                "sample_count": 0,
+                "explanation": "General starting time (insufficient account history; not a guarantee of results).",
+            }
+            for g in general
+        ],
+    }

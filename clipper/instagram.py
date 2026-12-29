@@ -394,6 +394,49 @@ def _progress(clip_id: str, text: str, cb=None):
         cb(text)
 
 
+def _prepare_ig_mp4(path: Path, max_bytes: int = 25_000_000) -> tuple[Path, bool]:
+    """Compress oversized clips (>25 MB / high bitrate 60 fps) into an IG-safe temp MP4.
+    Never modifies the original clip file. Returns (upload_path, is_temp)."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return path, False
+    except OSError:
+        return path, False
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return path, False
+    fd, tmp_name = tempfile.mkstemp(prefix="ig_reels_", suffix=".mp4")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    cmd = [
+        ff, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(path),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+        "-maxrate", "4000k", "-bufsize", "8000k",
+        "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(tmp_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode == 0 and tmp_path.is_file() and 0 < tmp_path.stat().st_size < path.stat().st_size:
+            log.info("IG auto-compressed %s: %.1f MB -> %.1f MB (30fps, <=4Mbps)",
+                     path.name, path.stat().st_size / 1e6, tmp_path.stat().st_size / 1e6)
+            return tmp_path, True
+    except Exception as e:  # noqa: BLE001
+        log.warning("IG auto-compress skipped for %s: %s", path.name, e)
+    try:
+        tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return path, False
+
+
 def publish_to(cfg, acct: dict, clip: dict, dry_run: bool = False, progress=None) -> tuple[str, str] | None:
     """Publish one clip as a Reel on one Instagram account. Returns (media_id, permalink); None for a dry run."""
     ig = cfg.instagram
@@ -427,13 +470,38 @@ def publish_to(cfg, acct: dict, clip: dict, dry_run: bool = False, progress=None
         if used >= total:
             raise IGRateLimit(f"Instagram publishing limit reached ({used}/{total} in 24 h)")
         _progress(cid, "creating upload", cb)
-        d = _call("POST", f"{GRAPH}/{ver}/{uid}/media", tok, form={
-            "media_type": "REELS", "upload_type": "resumable", "caption": caption,
-            "share_to_feed": "true" if share else "false"})
+        form = {
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": caption,
+            "share_to_feed": "true" if share else "false",
+        }
+        cover_url = str(clip.get("cover_url") or "").strip()
+        thumb_offset = clip.get("thumb_offset")
+        if cover_url.lower().startswith(("https://", "http://")):
+            form["cover_url"] = cover_url
+        elif thumb_offset not in (None, ""):
+            try:
+                form["thumb_offset"] = str(max(0, int(thumb_offset)))
+            except (TypeError, ValueError):
+                pass
+        trial_strategy = str(clip.get("trial_graduation") or "").strip().upper()
+        if trial_strategy in ("MANUAL", "SS_PERFORMANCE"):
+            import json as _json
+            form["trial_params"] = _json.dumps({"graduation_strategy": trial_strategy})
+        d = _call("POST", f"{GRAPH}/{ver}/{uid}/media", tok, form=form)
         container = d.get("id")
         if not container:
             raise IGError("Instagram did not return a container id")
-        data = path.read_bytes()
+        upload_path, is_tmp = _prepare_ig_mp4(path)
+        try:
+            data = upload_path.read_bytes()
+        finally:
+            if is_tmp:
+                try:
+                    upload_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         _progress(cid, f"uploading {len(data) / 1e6:.1f} MB", cb)
         up = _call("POST", d.get("uri") or f"{RUPLOAD}/{ver}/{container}", tok, body=data, scheme="OAuth", timeout=600,
                    headers={"offset": "0", "file_size": str(len(data)), "Content-Type": "application/octet-stream"})

@@ -12,12 +12,13 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import accounts, edits, export, instagram, niches, notify, posting, reels, reels_panel, review_accounts, youtube, watermark
+from . import accounts, analytics, analytics_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_discover, reels_panel, review_accounts, youtube, watermark
 from . import config as C
 from . import secrets as _secrets
 from .platform_utils import secure_chmod
@@ -294,6 +295,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_trends()
             if path == "/api/reels":
                 return self._json(reels.overview(self.cfg))
+            if path == "/api/reels/ig-status":
+                qs = urllib.parse.parse_qs(query or "")
+                aid = (qs.get("account") or [""])[0]
+                return self._json(reels.instagram_profile_status(self.cfg, account_id=aid))
+            if path == "/api/reels/saved-videos":
+                return self._json({"ok": True, "videos": reels_brief.list_saved_videos(self.cfg)})
+            if path == "/api/reels/briefs":
+                return self._json({"ok": True, "briefs": reels_brief.list_briefs(self.cfg)})
+            if path == "/api/reels/hashtag-quota":
+                qs = urllib.parse.parse_qs(query or "")
+                aid = (qs.get("account") or [""])[0]
+                return self._json({"ok": True, "quota": reels_discover.hashtag_quota_status(self.cfg, aid)})
+            if path == "/api/reels/best-times":
+                qs = urllib.parse.parse_qs(query or "")
+                tzn = (qs.get("timezone") or ["Asia/Kolkata"])[0]
+                return self._json(reels.suggest_best_times(self.cfg, tz_name=tzn))
+            if path == "/api/analytics":
+                qs = urllib.parse.parse_qs(query or "")
+                acct_id = (qs.get("account") or ["all"])[0]
+                return self._json(analytics.get_dashboard(self.cfg, account_id=acct_id))
             mrm = re.fullmatch(r"/api/reels/items/([^/]+)/media", path)
             if mrm:
                 p = reels.get_item_media(self.cfg, mrm.group(1), "prepared")
@@ -647,6 +668,35 @@ class Handler(BaseHTTPRequestHandler):
             mrd = re.fullmatch(r"/api/reels/sets/([^/]+)/delete", route)
             if mrd:
                 return self._post_reels_delete_set(mrd.group(1))
+            if route == "/api/analytics/refresh":
+                return self._json(analytics.refresh_all(self.cfg, tz_name=str(payload.get("timezone") or "Asia/Kolkata")))
+            if route == "/api/analytics/study":
+                acct_id = str(payload.get("account") or "all")
+                st = analytics.run_study(self.cfg, account_id=acct_id)
+                return self._json({"ok": True, "study": st})
+            if route == "/api/reels/briefs/generate":
+                return self._post_reels_brief_gen(payload)
+            if route == "/api/reels/save-record":
+                try:
+                    rec = reels.save_labeled_record(self.cfg, payload)
+                    return self._json({"ok": True, "record": rec})
+                except reels.ReelsError as e:
+                    return self._err(400, str(e))
+            if route == "/api/reels/discover":
+                res = reels_discover.search_similar(
+                    self.cfg,
+                    account_id=str(payload.get("account_id") or ""),
+                    handles=payload.get("handles") or [],
+                    hashtags=payload.get("hashtags") or [],
+                    keywords=payload.get("keywords") or [],
+                    offset=int(payload.get("offset") or 0),
+                    page_size=int(payload.get("page_size") or 20),
+                )
+                return self._json(res)
+            mbd = re.fullmatch(r"/api/reels/briefs/([^/]+)/delete", route)
+            if mbd:
+                ok = reels_brief.delete_brief(self.cfg, mbd.group(1))
+                return self._json({"ok": ok, "briefs": reels_brief.list_briefs(self.cfg)})
             mv = re.fullmatch(r"/api/vod/([^/]+)/cancel", route)
             if mv:
                 return self._post_vod_cancel(mv.group(1))
@@ -1215,6 +1265,44 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "comment": cm, "performance": reels.get_performance_view(self.cfg)})
         except reels.ReelsError as e:
             self._err(400, str(e))
+
+    def _post_reels_brief_gen(self, payload):
+        import base64
+        rel = str(payload.get("rel_path") or "").strip()
+        up_name = str(payload.get("upload_name") or "").strip()
+        up_b64 = str(payload.get("upload_b64") or "").strip()
+        source_type = "saved"
+        if up_name and up_b64:
+            if "," in up_b64 and up_b64.startswith("data:"):
+                up_b64 = up_b64.split(",", 1)[1]
+            try:
+                raw_bytes = base64.b64decode(up_b64)
+                saved = reels_brief.save_uploaded_sample(self.cfg, up_name, raw_bytes)
+            except Exception as e:  # noqa: BLE001
+                return self._err(400, f"Upload failed: {e}")
+            vpath = reels_brief.resolve_saved_path(self.cfg, saved["rel_path"])
+            rel = saved["rel_path"]
+            source_type = "upload"
+        else:
+            vpath = reels_brief.resolve_saved_path(self.cfg, rel)
+        if not vpath:
+            return self._err(400, "Select a valid saved video or upload a sample MP4/MOV/WEBM file.")
+        try:
+            brief = reels_brief.generate_brief(
+                self.cfg,
+                vpath,
+                caption=str(payload.get("caption") or ""),
+                title=str(payload.get("title") or ""),
+                creator=str(payload.get("creator") or ""),
+                niche=str(payload.get("niche") or ""),
+                source_url=str(payload.get("source_url") or ""),
+                source_type=source_type,
+                rel_path=rel,
+            )
+            self._json({"ok": True, "brief": brief, "briefs": reels_brief.list_briefs(self.cfg)})
+        except Exception as e:  # noqa: BLE001
+            log.exception("reels_brief.generate_brief failed")
+            return self._err(500, f"Could not analyse video: {e.__class__.__name__}: {e}")
 
     def _post_vod_cancel(self, job_id):
         vod = self._vod_module()
@@ -1909,10 +1997,10 @@ load(true);setInterval(()=>load(false).catch(()=>{}),30000);
 
 from . import panel as _panel  # noqa: E402
 
-PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS + "</style>", 1)
+PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS + analytics_panel.CSS + "</style>", 1)
         .replace('<main id="list"></main>', _panel.FEED_HTML + '<main id="list"></main>', 1)
         .replace("</script></body></html>", "</script><script>" + _panel.FEED_JS + "</script></body></html>", 1)
         .replace('<button class="hbtn" id="ex">Export ready clips</button>',
                  '<button class="hbtn" id="ex">Export ready clips</button>' + _panel.BUTTON, 1)
-        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n</div>\n</section>", 1), 1)
-        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script></body></html>", 1))
+        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n" + analytics_panel.HTML + "\n</div>\n</section>", 1), 1)
+        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script><script>" + analytics_panel.JS + "</script></body></html>", 1))

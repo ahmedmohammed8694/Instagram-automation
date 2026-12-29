@@ -36,17 +36,25 @@ def load_playbook(cfg, niche=None) -> str:
     """The niche's editable playbook (data/playbooks/<niche>.md, see niches.playbook_path), read fresh on every call.
     Returns a ready prompt block ('' when missing/empty)."""
     from . import niches
+    out = ""
     try:
         text = niches.playbook_path(cfg, niche).read_text(encoding="utf-8").strip()
     except OSError:
-        return ""
-    if not text:
-        return ""
-    if len(text) > PLAYBOOK_MAX:
-        text = text[:PLAYBOOK_MAX].rsplit("\n", 1)[0]
-    return ("\nCURRENT PLAYBOOK (what is getting views right now, refreshed daily from real data; follow it over the "
-            "generic guidance below when they conflict, but never over the safety and policy rules):\n"
-            + text + "\n")
+        text = ""
+    if text:
+        if len(text) > PLAYBOOK_MAX:
+            text = text[:PLAYBOOK_MAX].rsplit("\n", 1)[0]
+        out = ("\nCURRENT PLAYBOOK (what is getting views right now, refreshed daily from real data; follow it over the "
+               "generic guidance below when they conflict, but never over the safety and policy rules):\n"
+               + text + "\n")
+    try:
+        from . import analytics
+        fb = analytics.prompt_feedback_block(cfg)
+        if fb:
+            out += fb
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _pack(ctx: dict, cfg):
