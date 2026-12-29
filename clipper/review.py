@@ -315,6 +315,12 @@ class Handler(BaseHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(query or "")
                 acct_id = (qs.get("account") or ["all"])[0]
                 return self._json(analytics.get_dashboard(self.cfg, account_id=acct_id))
+            if path == "/api/analytics/logs":
+                return self._json({"ok": True, "logs": analytics.list_study_logs(self.cfg)})
+            if path == "/api/analytics/recommend-times":
+                qs = urllib.parse.parse_qs(query or "")
+                tzn = (qs.get("timezone") or ["Asia/Kolkata"])[0]
+                return self._json(analytics.recommended_times_for_accounts(self.cfg, tz_name=tzn))
             mrm = re.fullmatch(r"/api/reels/items/([^/]+)/media", path)
             if mrm:
                 p = reels.get_item_media(self.cfg, mrm.group(1), "prepared")
@@ -746,7 +752,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/keys/([^/]+?)(/remove)?", route)
             if m:
                 return review_accounts.post_key(self, m.group(1), payload, bool(m.group(2)))
-            m = re.fullmatch(r"/api/clips/([^/]+)/(post|post-ig|post-to|reject|restore|save)", route)
+            if route == "/api/clips/delete-skipped":
+                return self._do_delete_all_skipped()
+            if route == "/api/clips/delete-rejected":
+                return self._do_delete_all_rejected()
+            m = re.fullmatch(r"/api/clips/([^/]+)/(post|post-ig|post-to|reject|restore|save|delete|schedule)", route)
             if not m or not ID_RE.match(m.group(1)):
                 return self._err(404, "not found")
             clip = self.store.get(m.group(1))
@@ -870,6 +880,32 @@ class Handler(BaseHTTPRequestHandler):
         from .sources import parse_source
         entries, from_file = C.read_stream_entries(self.cfg)
         w = self._watcher()
+        # Real per-stream clipping stats from clips.sqlite
+        clip_stats: dict[str, dict] = {}
+        try:
+            for row in self.store._conn.execute(
+                "SELECT COALESCE(stream_key, channel, ''), status, ig_status, created_wall FROM clips"
+            ).fetchall():
+                sk = str(row[0] or "").strip().lower()
+                st = str(row[1] or "").strip().lower()
+                igst = str(row[2] or "").strip().lower()
+                cw = float(row[3] or 0)
+                if not sk:
+                    continue
+                d = clip_stats.setdefault(sk, {"total": 0, "ready": 0, "posted": 0, "skipped": 0, "cutting": 0, "last_wall": 0.0})
+                d["total"] += 1
+                if st in ("uploaded",) or igst == "posted":
+                    d["posted"] += 1
+                elif st in ("pending", "ready", "approved"):
+                    d["ready"] += 1
+                elif st in ("skipped", "rejected", "failed"):
+                    d["skipped"] += 1
+                elif st in ("cutting", "rendering", "analyzing", "queued", "processing"):
+                    d["cutting"] += 1
+                if cw > d["last_wall"]:
+                    d["last_wall"] = cw
+        except Exception:  # noqa: BLE001
+            pass
         out = []
         for e in entries:
             try:
@@ -878,11 +914,30 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 key, plat, handle = e["url"], "other", ""
             lv = w["live"].get(key) or {}
+            cs = clip_stats.get(key.lower()) or clip_stats.get((handle or "").lower()) or {"total": 0, "ready": 0, "posted": 0, "skipped": 0, "cutting": 0, "last_wall": 0.0}
+            done_n = cs["ready"] + cs["posted"] + cs["skipped"]
+            pct = int(round((done_n / cs["total"]) * 100)) if cs["total"] > 0 else 0
+            is_live = (bool(lv) if w["running"] else None)
+            if cs["cutting"] > 0:
+                c_state = "cutting"
+            elif is_live is True:
+                c_state = "watching_live"
+            elif not bool(e.get("enabled", True)):
+                c_state = "paused"
+            elif not w["running"]:
+                c_state = "clipper_off"
+            elif cs["total"] > 0:
+                c_state = "idle_done"
+            else:
+                c_state = "waiting"
             out.append({"key": key, "url": e["url"], "name": e.get("name") or "", "lang": str(e.get("lang") or "en"),
                         "niche": niches.clean_id(e.get("niche")),
                         "star": bool(e.get("star", False)), "min_messages": e.get("min_messages"),
                         "enabled": bool(e.get("enabled", True)), "platform": plat, "handle": handle,
-                        "live": (bool(lv) if w["running"] else None), "title": lv.get("title") or "", "game": lv.get("game") or ""})
+                        "live": is_live, "title": lv.get("title") or "", "game": lv.get("game") or "",
+                        "clips_total": cs["total"], "clips_ready": cs["ready"], "clips_posted": cs["posted"],
+                        "clips_skipped": cs["skipped"], "clips_cutting": cs["cutting"],
+                        "progress_pct": pct, "clip_state": c_state, "last_clip_wall": cs["last_wall"]})
         return {"ok": True, "streams": out, "source": "streams.json" if from_file else "config.toml",
                 "watcher": {"running": w["running"]}}
 
@@ -1401,6 +1456,85 @@ class Handler(BaseHTTPRequestHandler):
         self.store.set_status(clip["id"], "rejected")
         self._json({"ok": True, "id": clip["id"], "status": "rejected"})
 
+    def _do_schedule(self, clip, payload):
+        import uuid
+        from datetime import datetime, timezone
+        accts_sel = [str(x).strip() for x in (payload.get("accounts") or []) if str(x).strip()]
+        when = str(payload.get("scheduled_for") or "").strip()
+        if not accts_sel:
+            return self._err(400, "Select at least one account.")
+        if not when:
+            return self._err(400, "Pick a schedule date and time.")
+        if "title" in payload or "description" in payload:
+            title, desc = _clean_text(payload.get("title", clip.get("title", "")), payload.get("description", clip.get("description", "")))
+            save_text(self.store, clip["id"], title, desc)
+        sched_path = Path(self.cfg.data_dir) / "clip_schedule.json"
+        try:
+            data = json.loads(sched_path.read_text(encoding="utf-8")) if sched_path.exists() else {"posts": []}
+        except Exception:  # noqa: BLE001
+            data = {"posts": []}
+        posts = data.get("posts") if isinstance(data.get("posts"), list) else []
+        job = {
+            "id": f"cs-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}",
+            "clip_id": clip["id"],
+            "title": str(payload.get("title") or clip.get("title") or ""),
+            "accounts": accts_sel,
+            "scheduled_for": when,
+            "status": "scheduled",
+            "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            "published": [],
+            "last_error": "",
+        }
+        posts.append(job)
+        data["posts"] = posts
+        tmp = sched_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, sched_path)
+        self._json({"ok": True, "job": job, "message": f"Scheduled {len(accts_sel)} account(s) for {when.replace('T', ' ')}"})
+
+    def _do_delete(self, clip, payload):
+        import shutil
+        if clip["status"] not in ("skipped", "rejected", "failed"):
+            return self._err(409, f"cannot delete a {clip['status']} clip")
+        p = Path(clip["path"]).parent if clip.get("path") else None
+        with self.store._conn:
+            self.store._conn.execute("DELETE FROM clips WHERE id = ?", (clip["id"],))
+            try:
+                self.store._conn.execute("DELETE FROM account_posts WHERE clip_id = ?", (clip["id"],))
+            except Exception:  # noqa: BLE001
+                pass
+        if p and p.is_dir():
+            try:
+                p.resolve().relative_to((Path(self.cfg.data_dir) / "clips").resolve())
+                shutil.rmtree(p, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+        self._json({"ok": True, "id": clip["id"], "deleted": True})
+
+    def _do_delete_all_skipped(self):
+        with self.store._conn:
+            cur = self.store._conn.execute("DELETE FROM clips WHERE status = 'skipped'")
+            deleted = cur.rowcount or 0
+        self._json({"ok": True, "deleted": deleted})
+
+    def _do_delete_all_rejected(self):
+        import shutil
+        rows = self.store._conn.execute("SELECT id, path FROM clips WHERE status = 'rejected'").fetchall()
+        clips_root = (Path(self.cfg.data_dir) / "clips").resolve()
+        for _cid, pstr in rows:
+            if pstr:
+                p = Path(pstr).parent
+                if p.is_dir():
+                    try:
+                        p.resolve().relative_to(clips_root)
+                        shutil.rmtree(p, ignore_errors=True)
+                    except Exception:  # noqa: BLE001
+                        pass
+        with self.store._conn:
+            cur = self.store._conn.execute("DELETE FROM clips WHERE status = 'rejected'")
+            deleted = cur.rowcount or 0
+        self._json({"ok": True, "deleted": deleted})
+
     def _do_restore(self, clip, payload):
         if clip["status"] not in ("rejected", "failed"):
             return self._err(409, f"cannot restore a {clip['status']} clip")
@@ -1475,11 +1609,66 @@ def serve(cfg, port: int = 8765, open_browser: bool = True, rotate_key: bool = F
         reels_stop, _reels_thread = reels.start_background_worker(cfg)
     except Exception:  # noqa: BLE001
         log.warning("Could not start Reels background scheduler")
+    clip_sched_stop = threading.Event()
+    def _clip_sched_loop():
+        from datetime import datetime, timezone
+        sched_path = Path(cfg.data_dir) / "clip_schedule.json"
+        while not clip_sched_stop.is_set():
+            try:
+                if sched_path.exists():
+                    data = json.loads(sched_path.read_text(encoding="utf-8"))
+                    posts = data.get("posts") if isinstance(data.get("posts"), list) else []
+                    changed = False
+                    now_local = datetime.now(timezone.utc).astimezone()
+                    for job in posts:
+                        if job.get("status") != "scheduled":
+                            continue
+                        raw_when = str(job.get("scheduled_for") or "").strip()
+                        try:
+                            dt = datetime.fromisoformat(raw_when.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=now_local.tzinfo)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if dt <= now_local:
+                            clip = srv.store.get(job.get("clip_id", ""))
+                            if not clip:
+                                job["status"] = "failed"
+                                job["last_error"] = "Clip no longer exists"
+                                changed = True
+                                continue
+                            done_list = list(job.get("published") or [])
+                            errs = []
+                            for aid in job.get("accounts") or []:
+                                if aid in done_list:
+                                    continue
+                                try:
+                                    acct = accounts.get(cfg, aid)
+                                    if acct and acct.get("platform") == "instagram":
+                                        instagram.publish_to(cfg, acct, clip)
+                                    elif acct and acct.get("platform") == "youtube":
+                                        youtube.upload_to(cfg, acct, clip)
+                                    done_list.append(aid)
+                                except Exception as ex:  # noqa: BLE001
+                                    errs.append(f"{aid}: {ex.__class__.__name__}: {str(ex)[:140]}")
+                            job["published"] = done_list
+                            job["last_error"] = "; ".join(errs)
+                            job["status"] = "failed" if errs else "posted"
+                            changed = True
+                    if changed:
+                        tmp = sched_path.with_suffix(".tmp")
+                        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                        os.replace(tmp, sched_path)
+            except Exception as e:  # noqa: BLE001
+                log.warning("clip_schedule tick error: %s", e)
+            clip_sched_stop.wait(30.0)
+    threading.Thread(target=_clip_sched_loop, name="clip-scheduler", daemon=True).start()
     try:
         srv.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         print("\nstopping review server")
     finally:
+        clip_sched_stop.set()
         if reels_stop is not None:
             reels_stop.set()
         srv.server_close()
@@ -1811,6 +2000,7 @@ function card(c){
  if(vid)btns.push(`<button class="b" data-a="copycap">Copy caption</button><a class="lnk" href="${base}/download" download>Download</a>`);
  if(c.status==="rejected"||c.status==="failed")btns.push(`<button class="b" data-a="restore">Restore to queue</button>`);
  if(c.status==="pending"||c.status==="failed")btns.push(`<button class="b rej" data-a="reject">Reject</button>`);
+ if(c.status==="skipped"||c.status==="rejected"||c.status==="failed")btns.push(`<button class="b rej" data-a="delete">Delete</button>`);
  const top=brainTop(c),bh=brainHtml(c);
  const tags=[c.banger?`<span class="fire">🔥 Banger</span>`:"",c.niche?`<span class="chip nichec" title="Niche pack this clip was cut with">${esc(nName(c.niche))}</span>`:"",
   c.event?`<span class="chip">${esc(c.event)}</span>`:"",c.theme&&c.theme!=="other"?`<span class="chip">${esc(c.theme)}</span>`:""].join("");
@@ -1885,7 +2075,8 @@ function render(){
  if(typeof feedSync==="function")feedSync(shown,filtered);
  if(view==="feed"&&typeof feedRender==="function"){feedRender(shown,filtered);return}
  const page=shown.slice(0,showN);
- $("#list").innerHTML=page.length?page.map(card).join("")+(shown.length>showN?`<button class="more" id="more">Show more (${shown.length-showN} left)</button>`:"")
+ const delAll=(cur==="skipped"&&clips.length)?`<div style="grid-column:1/-1;display:flex;justify-content:flex-end;margin-bottom:4px"><button type="button" class="b rej" id="del-all-skipped" style="flex:none;padding:7px 14px">Delete all AI skipped (${clips.length})</button></div>`:(cur==="rejected"&&clips.length)?`<div style="grid-column:1/-1;display:flex;justify-content:flex-end;margin-bottom:4px"><button type="button" class="b rej" id="del-all-rejected" style="flex:none;padding:7px 14px">Delete all Low score (${clips.length})</button></div>`:"";
+ $("#list").innerHTML=page.length?delAll+page.map(card).join("")+(shown.length>showN?`<button class="more" id="more">Show more (${shown.length-showN} left)</button>`:"")
   :`<div class="empty">${filtered?"No clips match these filters.":"Nothing here."}</div>`;
  document.querySelectorAll(".card input.t").forEach(cnt);
  if(popId&&!document.querySelector(`.card[data-id="${CSS.escape(popId)}"]`))closePicker()}
@@ -1922,15 +2113,30 @@ $("#list").addEventListener("click",e=>{const b=e.target.closest("button.sn");if
  if(v.readyState>0)go();else{v.addEventListener("loadedmetadata",go,{once:true});v.load()}});
 $("#list").addEventListener("click",async e=>{
  if(e.target.id==="more"){showN+=PAGE_N;render();return}
+ if(e.target.id==="del-all-skipped"){
+  if(!confirm(`Delete all ${clips.length} AI skipped entries?`))return;
+  e.target.disabled=true;busy=true;
+  try{const r=await api("/api/clips/delete-skipped",{});toast(`Deleted ${r.deleted||0} AI skipped items`)}
+  catch(err){toast(err.message,true)}
+  finally{busy=false;lastSig="";load(true)}
+  return}
+ if(e.target.id==="del-all-rejected"){
+  if(!confirm(`Delete all ${clips.length} Low score clips and their video files?`))return;
+  e.target.disabled=true;busy=true;
+  try{const r=await api("/api/clips/delete-rejected",{});toast(`Deleted ${r.deleted||0} Low score clips`)}
+  catch(err){toast(err.message,true)}
+  finally{busy=false;lastSig="";load(true)}
+  return}
  const b=e.target.closest("button.b");if(!b)return;const card=b.closest(".card"),id=card.dataset.id,a=b.dataset.a;
  const t=card.querySelector("input.t"),d=card.querySelector("textarea.d");
  if(a==="copycap"){try{await copyCap(id)}catch(err){toast(err.message||"Copy failed",true)}return}
  if(a==="postto"){openPicker(b,card);return}
+ if(a==="delete"&&!confirm("Delete this entry permanently?"))return;
  const body=t?{title:t.value,description:d.value}:{};
  const label=b.textContent,all=card.querySelectorAll("button.b");
  busy=true;all.forEach(x=>x.disabled=true);
  try{await api(`/api/clips/${encodeURIComponent(id)}/${a}`,body);
-  toast(a==="save"?"Saved":a==="reject"?"Rejected":"Restored to queue")}
+  toast(a==="save"?"Saved":a==="reject"?"Rejected":a==="delete"?"Deleted":"Restored to queue")}
  catch(err){toast(err.message,true)}
  finally{busy=false;b.textContent=label;all.forEach(x=>x.disabled=false);lastSig="";load(true)}});
 // ---- "Post to..." picker (one small popover for the whole page; built from the clip's posts and the account list)
@@ -1944,9 +2150,13 @@ function openPicker(btn,card){
  const list=accts.filter(a=>a.enabled&&a.state==="connected");
  const byAcc={};for(const x of c.posts||[])byAcc[x.account_id]=x;
  const elig=new Set(c.eligible_accounts||[]);
- p.append(mk("h3","","Post to…"),mk("div","pt",(card.querySelector("input.t")||{}).value||c.title||""));
+ p.append(mk("h3","","Post or Schedule…"),mk("div","pt",(card.querySelector("input.t")||{}).value||c.title||""));
  const rows=[],go=mk("button","b post","Post");go.style.flex="none";
- const upd=()=>{const n=rows.filter(r=>r.cb.checked&&!r.cb.disabled).length;go.textContent=n?`Post to ${n} account${n==1?"":"s"}`:"Choose an account";go.disabled=!n};
+ let schedCb=null,schedIn=null;
+ const upd=()=>{const n=rows.filter(r=>r.cb.checked&&!r.cb.disabled).length;
+  const isSched=schedCb&&schedCb.checked;
+  go.textContent=n?(isSched?`Schedule (${n})`:`Post to ${n} account${n==1?"":"s"}`):"Choose an account";
+  go.disabled=!n};
  if(!list.length){const e=mk("div","ph","No connected accounts yet. ");const a=mk("a","","Add one in Settings > Accounts");a.href="#accounts";a.onclick=()=>closePicker();e.append(a);p.append(e)}
  for(const a of list){const ps=byAcc[a.id],st=ps?ps.status:"";
   const row=mk("div","prow"),cb=mk("input");cb.type="checkbox";cb.id="pk-"+a.id;
@@ -1960,6 +2170,26 @@ function openPicker(btn,card){
   if(c.status==="pending"&&st!=="posted"&&st!=="posting"&&st!=="queued"&&!elig.has(a.id))info.append(mk("div","ph","Outside this account's auto criteria, so auto would not pick it. You can still post it."));
   cb.onchange=upd;row.append(cb,info);p.append(row);rows.push({a,cb})}
  if(list.length&&!list.some(a=>a.platform==="instagram")){const e=mk("div","ph","Reels not listed? ");const a=mk("a","","Connect Instagram Reels in Settings > Accounts");a.href="#settings/accounts";a.onclick=()=>closePicker();e.append(a);p.append(e)}
+ // Schedule section with recommended times from Analytics tab
+ const sw=mk("div","");sw.style.cssText="margin-top:8px;padding-top:8px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:6px";
+ const sLbl=mk("label","");sLbl.style.cssText="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer";
+ schedCb=mk("input");schedCb.type="checkbox";sLbl.append(schedCb,document.createTextNode("Schedule for later (IG & YT)"));
+ schedIn=mk("input");schedIn.type="datetime-local";schedIn.style.cssText="width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--line);background:var(--sunk);color:var(--txt);font:inherit;font-size:12px;display:none";
+ const recBox=mk("div","");recBox.style.cssText="display:none;flex-direction:column;gap:4px";
+ schedCb.onchange=()=>{const on=schedCb.checked;schedIn.style.display=on?"block":"none";recBox.style.display=on?"flex":"none";upd()};
+ sw.append(sLbl,schedIn,recBox);p.append(sw);
+ fetch("/api/analytics/recommend-times?timezone=Asia/Kolkata").then(r=>r.ok?r.json():null).then(d=>{
+  if(!d||!Array.isArray(d.slots)||!d.slots.length)return;
+  if(!schedIn.value)schedIn.value=d.slots[0].input_value;
+  recBox.replaceChildren(mk("div","ph",d.is_general?"Recommended starting times (general):":"Recommended times (from Analytics):"));
+  const pr=mk("div","");pr.style.cssText="display:flex;flex-wrap:wrap;gap:4px";
+  for(const sl of d.slots){
+   const pb=mk("button","b",sl.label);pb.type="button";pb.style.cssText="flex:none;padding:3px 7px;font-size:11px";
+   pb.onclick=()=>{schedIn.value=sl.input_value;schedCb.checked=true;schedIn.style.display="block";recBox.style.display="flex";upd()};
+   pr.append(pb);
+  }
+  recBox.append(pr);
+ }).catch(()=>{});
  const out=mk("div");const act=mk("div","row"),cl=mk("button","b","Close");cl.onclick=closePicker;act.append(go,cl);p.append(out,act);upd();
  go.onclick=async()=>{
   const sel=rows.filter(r=>r.cb.checked&&!r.cb.disabled).map(r=>r.a.id);if(!sel.length)return;
@@ -1968,6 +2198,14 @@ function openPicker(btn,card){
   if(t&&t.value.length>100){toast("Title is over 100 characters",true);return}
   go.disabled=true;out.replaceChildren();
   const body={accounts:sel};if(t){body.title=t.value;body.description=d?d.value:""}
+  if(schedCb&&schedCb.checked){
+   if(!schedIn.value){out.append(mk("div","pe","Pick a schedule date and time."));go.disabled=false;return}
+   body.scheduled_for=schedIn.value;
+   try{const j=await api(`/api/clips/${encodeURIComponent(id)}/schedule`,body);
+    out.append(mk("div","ph",j.message||"Scheduled!"));toast("Scheduled!");go.textContent="Scheduled"}
+   catch(err){out.append(mk("div","pe",err.message));go.disabled=false}
+   return;
+  }
   try{const j=await api(`/api/clips/${encodeURIComponent(id)}/post-to`,body);
    const nm=x=>(accts.find(a=>a.id===x)||{}).name||x;
    for(const x of j.accepted||[])out.append(mk("div","ph","Started: "+nm(x)));

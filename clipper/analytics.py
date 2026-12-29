@@ -330,6 +330,7 @@ def get_dashboard(cfg, account_id: str = "") -> dict[str, Any]:
         "underperforming_videos": flop_videos,
         "videos": videos,
         "study": studies.get(study_key),
+        "study_logs": list(base.get("study_history") or [])[:15],
         "notes": list(base.get("notes") or []),
     }
 
@@ -584,8 +585,80 @@ def run_study(cfg, account_id: str = "") -> dict[str, Any]:
         studies = raw.get("studies") if isinstance(raw.get("studies"), dict) else {}
         studies[study_key] = study
         raw["studies"] = studies
+        # Append timestamped log entry for training history
+        hist = raw.get("study_history") if isinstance(raw.get("study_history"), list) else []
+        log_entry = {
+            "id": f"anlog-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+            "scope": study_key,
+            "created_at": study.get("created_at") or _now_iso(),
+            "ai_used": bool(study.get("ai_used")),
+            "summary": study.get("summary", ""),
+            "why_viral": study.get("why_viral", ""),
+            "why_underperformed": study.get("why_underperformed", ""),
+            "winning_patterns": list(study.get("winning_patterns") or []),
+            "action_plan": list(study.get("action_plan") or []),
+            "best_posting_times": list(study.get("best_posting_times") or []),
+            "totals": dict(dash.get("totals") or {}),
+        }
+        hist.insert(0, log_entry)
+        raw["study_history"] = hist[:50]
         _write_json_atomic(_store_path(cfg), raw)
+        # Also save a standalone timestamped report file in data/analytics_logs/
+        try:
+            log_dir = _data_dir(cfg) / "analytics_logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            _write_json_atomic(log_dir / f"{log_entry['id']}_{re.sub(r'[^a-zA-Z0-9_-]', '_', study_key)}.json", log_entry)
+        except Exception:  # noqa: BLE001
+            pass
     return study
+
+
+def list_study_logs(cfg, limit: int = 20) -> list[dict[str, Any]]:
+    with _LOCK:
+        raw = _read_json(_store_path(cfg), {})
+    hist = raw.get("study_history") if isinstance(raw, dict) and isinstance(raw.get("study_history"), list) else []
+    return hist[:limit]
+
+
+def recommended_times_for_accounts(cfg, tz_name: str | None = None) -> dict[str, Any]:
+    """Return top 3 upcoming concrete datetime-local slots derived from Analytics best_slots (or general fallback)."""
+    tzn, tz = _safe_tz(tz_name)
+    with _LOCK:
+        raw = _read_json(_store_path(cfg), {})
+    slots = (raw.get("best_slots") if isinstance(raw, dict) else None) or []
+    is_general = len(slots) == 0
+    if is_general:
+        slots = [
+            {"weekday": 1, "hour": 19, "time_label": "Tue 7:00 PM", "sample_count": 0},
+            {"weekday": 3, "hour": 20, "time_label": "Thu 8:00 PM", "sample_count": 0},
+            {"weekday": 5, "hour": 12, "time_label": "Sat 12:00 PM", "sample_count": 0},
+        ]
+    now = datetime.now(tz) + timedelta(minutes=20)
+    out = []
+    for s in slots[:3]:
+        hr = int(s.get("hour") if isinstance(s.get("hour"), int) else 19)
+        wd = s.get("weekday")
+        # Find next occurrence of that weekday+hour (or today/tomorrow if weekday missing)
+        cand = None
+        for d_off in range(0, 8):
+            day = (now + timedelta(days=d_off)).date()
+            if isinstance(wd, int) and day.weekday() != wd:
+                continue
+            c = datetime(day.year, day.month, day.day, hr, 0, tzinfo=tz)
+            if c > now:
+                cand = c
+                break
+        if cand is None:
+            day = (now + timedelta(days=1)).date()
+            cand = datetime(day.year, day.month, day.day, hr, 0, tzinfo=tz)
+        out.append({
+            "label": cand.strftime("%a %I:%M %p"),
+            "input_value": cand.strftime("%Y-%m-%dT%H:%M"),
+            "iso": cand.isoformat(timespec="minutes"),
+            "sample_count": int(s.get("sample_count") or 0),
+            "source": "general" if is_general else "analytics",
+        })
+    return {"ok": True, "timezone": tzn, "is_general": is_general, "slots": out}
 
 
 def prompt_feedback_block(cfg, max_chars: int = 1200) -> str:

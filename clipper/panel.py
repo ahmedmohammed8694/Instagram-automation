@@ -195,7 +195,7 @@ HTML = r"""
  </div>
  <div class="sub"><h3>Your streams</h3>
  <input class="cp-in" id="st-filter" type="search" placeholder="Filter streams..." aria-label="Filter streams">
- <div style="overflow-x:auto"><table class="stt" id="st-tbl"><thead><tr><th>Name</th><th>Site</th><th>Link</th><th>Lang</th><th>Niche</th><th>Star</th><th>Floor</th><th>On</th><th>Live</th><th></th></tr></thead><tbody id="st-body"></tbody></table></div>
+ <div style="overflow-x:auto"><table class="stt" id="st-tbl"><thead><tr><th>Stream</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody id="st-body"></tbody></table></div>
  </div>
 </div></section>
 
@@ -609,26 +609,60 @@ let NICHES=[];
 function nicheSel(v){const o=NICHES.map(p=>`<option value="${esc(p.id)}"${p.id===v?" selected":""}>${esc(p.name)}</option>`);
  if(v&&!NICHES.some(p=>p.id===v))o.push(`<option value="${esc(v)}" selected>${esc(v)} (missing)</option>`);
  return `<select class="sx"><option value=""${v?"":" selected"}>Auto</option>${o.join("")}</select>`}
+let stEditKey="";
 function rowHtml(s){
- const live=s.live===true?`<span class="dot on"></span>live now${s.title||s.game?`<span class="live-t" title="${esc(s.title)}">${esc(s.title||s.game)}</span>`:""}`:(watcher.running&&s.enabled?`<span class="dot"></span>offline`:`<span class="dot"></span><span class="help">${s.enabled?"clipper off":"paused"}</span>`);
+ const live=s.live===true?`<span class="dot on"></span>live now${s.title||s.game?`<div class="live-t" title="${esc(s.title)}">${esc(s.title||s.game)}</div>`:""}`:(watcher.running&&s.enabled?`<span class="dot"></span>offline`:`<span class="dot"></span><span class="help">${s.enabled?"clipper off":"paused"}</span>`);
+ const editing=stEditKey===s.key;
+ const chips=[
+  s.lang?`<span class="badge">${esc(s.lang)}</span>`:"",
+  s.niche?`<span class="badge">${esc(s.niche)}</span>`:"",
+  s.star?`<span class="badge ok">★ Star</span>`:"",
+  s.min_messages!=null?`<span class="badge">floor ${esc(s.min_messages)}</span>`:"",
+ ].filter(Boolean).join(" ");
+ const acts=`<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+  <button type="button" class="cbtn" data-a="toggle">${s.enabled?"Pause":"Resume"}</button>
+  <button type="button" class="cbtn" data-a="edit">${editing?"Close":"Edit"}</button>
+  <button type="button" class="cbtn dng" data-a="del">Remove</button>
+ </div>`;
+ const editRow=editing?`<tr data-key="${esc(s.key)}" class="dirty"><td colspan="3" style="background:var(--field);padding:10px 12px">
+  <div class="cgrid">
+   <div class="fld"><label>Name</label><input type="text" class="sn" maxlength="60" value="${esc(s.name||"")}" placeholder="${esc(s.handle||"")}"></div>
+   <div class="fld"><label>Language</label>${langSel(s.lang||"en")}</div>
+   <div class="fld"><label>Niche</label>${nicheSel(s.niche||"")}</div>
+   <div class="fld"><label>Chat floor / 5s</label><input type="number" class="sm" min="1" max="1000" value="${s.min_messages??""}" placeholder="default"></div>
+   <div class="fld"><span class="lab">&nbsp;</span><label class="chk"><input type="checkbox" class="ss"${s.star?" checked":""}> Star streamer</label></div>
+   <div class="csave" style="grid-column:1/-1;gap:8px"><button type="button" class="cbtn" data-a="save" style="background:var(--acc);color:var(--acc-ink);border-color:transparent">Save changes</button><button type="button" class="cbtn" data-a="cancel-edit">Cancel</button></div>
+  </div>
+ </td></tr>`:"";
+ const stLabel={
+  cutting:`Cutting ${s.clips_cutting||1} clip…`,
+  watching_live:"Watching live — listening for moments",
+  paused:"Paused",
+  clipper_off:"Clipper stopped",
+  idle_done:"Done / offline",
+  waiting:"Waiting for live stream"
+ }[s.clip_state]||(s.enabled?"Waiting":"Paused");
+ const tot=Number(s.clips_total||0), rdy=Number(s.clips_ready||0), pst=Number(s.clips_posted||0), skp=Number(s.clips_skipped||0);
+ const barPct=tot>0?Math.max(4,Math.min(100,Number(s.progress_pct||0))):(s.clip_state==="watching_live"?100:0);
+ const barCol=s.clip_state==="paused"?"#4b5563":(s.clip_state==="watching_live"?"var(--acc)":(pst+rdy>0?"var(--ok)":"var(--acc)"));
+ const progHtml=`<div style="margin-top:6px;display:flex;flex-direction:column;gap:3px;max-width:460px">
+  <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--dim)">
+   <span>${esc(stLabel)}</span>
+   <span>${tot>0?`${pst} posted · ${rdy} ready · ${skp} skipped (${tot} total)`:"0 clips yet"}</span>
+  </div>
+  <div class="bar" style="height:6px"><i style="width:${barPct}%;background:${barCol}${s.clip_state==="watching_live"&&tot===0?";opacity:.45":""}"></i></div>
+ </div>`;
  return `<tr data-key="${esc(s.key)}" class="${s.enabled?"":"off"}">
- <td data-l="Name"><input type="text" class="sn" maxlength="60" value="${esc(s.name||"")}" placeholder="${esc(s.handle||"")}"></td>
- <td data-l="Site"><span class="plat ${esc(s.platform)}">${esc(PL[s.platform]||s.platform)}</span></td>
- <td class="u" data-l="Link" title="${esc(s.url)}"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url.replace(/^https?:\/\/(www\.)?/,""))}</a></td>
- <td data-l="Lang">${langSel(s.lang||"en")}</td>
- <td data-l="Niche">${nicheSel(s.niche||"")}</td>
- <td data-l="Star"><input type="checkbox" class="ss"${s.star?" checked":""} title="Star streamer"></td>
- <td data-l="Floor"><input type="number" class="sm" min="1" max="1000" value="${s.min_messages??""}" placeholder="default" style="max-width:90px"></td>
- <td data-l="On"><input type="checkbox" class="se"${s.enabled?" checked":""} title="Watch this stream"></td>
- <td data-l="Live">${live}</td>
- <td data-l=""><button class="cbtn" data-a="save" disabled>Save</button> <button class="cbtn dng" data-a="del">Remove</button></td></tr>`}
+ <td style="min-width:220px"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b>${esc(s.name||s.handle||"Stream")}</b> <span class="plat ${esc(s.platform)}">${esc(PL[s.platform]||s.platform)}</span> ${chips}</div>
+ <div class="u" title="${esc(s.url)}"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url.replace(/^https?:\/\/(www\.)?/,""))}</a></div>${progHtml}</td>
+ <td style="white-space:nowrap">${live}</td>
+ <td style="text-align:right;white-space:nowrap">${acts}</td></tr>${editRow}`}
 function renderStreams(){
  const f=($("#st-filter").value||"").toLowerCase().trim();
- const act=document.activeElement;if(act&&act.closest&&act.closest("#st-body"))return;
- const dirty=new Set([...document.querySelectorAll("#st-body tr.dirty")].map(r=>r.dataset.key));
- if(dirty.size&&!window.__force)return;
+ if(stEditKey&&!window.__force)return;
+ const act=document.activeElement;if(act&&act.closest&&act.closest("#st-body")&&!window.__force)return;
  const rows=streams.filter(s=>!f||(s.name+" "+s.url+" "+s.key).toLowerCase().includes(f));
- $("#st-body").innerHTML=rows.map(rowHtml).join("")||`<tr><td colspan="10" class="help">No streams${f?" match":""}.</td></tr>`;
+ $("#st-body").innerHTML=rows.map(rowHtml).join("")||`<tr><td colspan="3" class="help">No streams${f?" match":""}.</td></tr>`;
  const on=streams.filter(s=>s.enabled).length,live=streams.filter(s=>s.live===true).length;
  $("#st-sum").textContent=`${on} watched of ${streams.length}${watcher.running?`, ${live} live now`:""}`}
 async function loadStreams(quiet){const d=await j("/api/streams");streams=d.streams;watcher=d.watcher||watcher;
@@ -643,16 +677,23 @@ $("#st-add").onsubmit=async e=>{e.preventDefault();const b=$("#sa-btn");b.disabl
   const r=await post("/api/streams",{action:"add",url:val("#sa-url"),name:val("#sa-name"),lang,star:$("#sa-star").checked,min_messages:num("#sa-min"),niche:val("#sa-niche")});
   msg("#sa-msg",r.message,"ok");["#sa-url","#sa-name","#sa-min"].forEach(s=>$(s).value="");$("#sa-star").checked=false;streams=r.streams;watcher=r.watcher||watcher;window.__force=true;renderStreams();window.__force=false}
  catch(err){msg("#sa-msg",err.message,"bad")}finally{b.disabled=false}};
-$("#st-body").addEventListener("input",e=>{const tr=e.target.closest("tr");if(!tr)return;tr.classList.add("dirty");tr.querySelector("[data-a=save]").disabled=false});
+$("#st-body").addEventListener("input",()=>{});
 $("#st-body").addEventListener("change",e=>{if(e.target.classList.contains("sl")&&e.target.value==="__other"){const c=prompt("Language code (for example es):","");const v=(c||"").trim().toLowerCase();
-  if(/^[a-z]{2,3}$/.test(v)){e.target.insertAdjacentHTML("afterbegin",`<option value="${esc(v)}">${esc(v)}</option>`);e.target.value=v}else{e.target.value="en"}}
- const tr=e.target.closest("tr");if(tr){tr.classList.add("dirty");tr.querySelector("[data-a=save]").disabled=false}});
-$("#st-body").addEventListener("click",async e=>{const b=e.target.closest("button[data-a]");if(!b)return;const tr=b.closest("tr"),key=tr.dataset.key,s=streams.find(x=>x.key===key);
- if(b.dataset.a==="del"){if(!confirm(`Remove ${s?(s.name||s.url):key} from the list? Its recording stops (a clip already being cut still finishes).`))return;
-  try{const r=await post("/api/streams",{action:"delete",key});streams=r.streams;toast(r.message);window.__force=true;renderStreams();window.__force=false}catch(err){toast(err.message,true)}return}
- b.disabled=true;
- try{const r=await post("/api/streams",{action:"update",key,changes:{name:tr.querySelector(".sn").value,lang:tr.querySelector(".sl").value,niche:tr.querySelector(".sx").value,star:tr.querySelector(".ss").checked,min_messages:tr.querySelector(".sm").value===""?null:Number(tr.querySelector(".sm").value),enabled:tr.querySelector(".se").checked}});
-  streams=r.streams;toast(r.message);window.__force=true;renderStreams();window.__force=false}catch(err){toast(err.message,true);b.disabled=false}});
+  if(/^[a-z]{2,3}$/.test(v)){e.target.insertAdjacentHTML("afterbegin",`<option value="${esc(v)}">${esc(v)}</option>`);e.target.value=v}else{e.target.value="en"}}});
+$("#st-body").addEventListener("click",async e=>{const b=e.target.closest("button[data-a]");if(!b)return;const tr=b.closest("tr"),key=tr.dataset.key,s=streams.find(x=>x.key===key);if(!s)return;
+ const act=b.dataset.a;
+ if(act==="edit"){stEditKey=stEditKey===key?"":key;window.__force=true;renderStreams();window.__force=false;return}
+ if(act==="cancel-edit"){stEditKey="";window.__force=true;renderStreams();window.__force=false;return}
+ if(act==="toggle"){b.disabled=true;
+  try{const r=await post("/api/streams",{action:"update",key,changes:{enabled:!s.enabled}});streams=r.streams;toast(s.enabled?"Stream paused":"Stream resumed");window.__force=true;renderStreams();window.__force=false}
+  catch(err){toast(err.message,true);b.disabled=false}return}
+ if(act==="del"){if(!confirm(`Remove ${s.name||s.url} from the list? Its recording stops (a clip already being cut still finishes).`))return;
+  try{const r=await post("/api/streams",{action:"delete",key});streams=r.streams;if(stEditKey===key)stEditKey="";toast(r.message);window.__force=true;renderStreams();window.__force=false}
+  catch(err){toast(err.message,true)}return}
+ if(act==="save"){b.disabled=true;
+  try{const r=await post("/api/streams",{action:"update",key,changes:{name:tr.querySelector(".sn").value,lang:tr.querySelector(".sl").value,niche:tr.querySelector(".sx").value,star:tr.querySelector(".ss").checked,min_messages:tr.querySelector(".sm").value===""?null:Number(tr.querySelector(".sm").value),enabled:s.enabled}});
+   streams=r.streams;stEditKey="";toast(r.message||"Stream updated");window.__force=true;renderStreams();window.__force=false}
+  catch(err){toast(err.message,true);b.disabled=false}}});
 
 // ---------- past streams (VOD)
 const DONE=["done","finished","complete","completed","failed","error","cancelled","canceled"];

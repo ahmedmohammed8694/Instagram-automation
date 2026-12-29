@@ -85,6 +85,10 @@ HTML = r"""
     <span class="help" id="an-study-meta" style="margin:0"></span>
    </div>
    <div id="an-study-body"><div class="an-empty">No study yet. Refresh data, then click <b>Analyze viral vs flops (AI)</b> to learn what drove views and what to change for future posts.</div></div>
+   <div id="an-logs-wrap" style="margin-top:10px" hidden>
+    <div class="help" style="margin-bottom:4px"><b>Saved report logs</b> (automatically used to train future clips, hooks, captions &amp; recommended post times)</div>
+    <div id="an-logs" style="display:flex;flex-direction:column;gap:6px"></div>
+   </div>
   </div>
 
   <div class="an-split">
@@ -286,6 +290,14 @@ function anRender(d){
  const notes=d.notes||[], nb=an$("#an-notes");
  nb.hidden=!notes.length;
  nb.textContent=notes.length?"API notes: "+notes.join(" | "):"";
+ const logs=d.study_logs||[], lw=an$("#an-logs-wrap"), lb=an$("#an-logs");
+ if(lw&&lb){
+  lw.hidden=!logs.length;
+  lb.innerHTML=logs.slice(0,10).map(l=>`<div class="an-vcard" style="padding:7px 10px">
+   <div class="vh"><b style="font-size:12px">${anEsc(l.scope||"all")} · ${anEsc(String(l.created_at||"").slice(0,19).replace("T"," "))}</b><span class="badge ${l.ai_used?"ok":""}">${l.ai_used?"AI":"stats"}</span></div>
+   <div class="help" style="margin:0">${anEsc((l.summary||"").slice(0,160))}</div>
+  </div>`).join("");
+ }
 }
 async function loadAnalytics(acct){
  if(acct)anAcct=acct;
