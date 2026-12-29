@@ -597,6 +597,14 @@ def clean_stream_fields(fields: dict, partial: bool = False) -> dict:
             elif isinstance(val, str):
                 s = re.sub(r"[\x00-\x1f\x7f]", "", val).strip()[:80]
                 out[k] = s or None
+    for k in ("source_title", "source_hashtags"):
+        if k in fields:
+            val = fields[k]
+            if val is None or val == "":
+                out[k] = None
+            elif isinstance(val, str):
+                s = re.sub(r"[\x00-\x1f\x7f]", "", val).strip()[:300]
+                out[k] = s or None
     for k in ("yt_url", "ig_url"):
         if k in fields:
             val = fields[k]

@@ -18,7 +18,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import accounts, analytics, analytics_panel, create_panel, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_create, reels_discover, reels_panel, review_accounts, youtube, watermark
+from . import accounts, analytics, analytics_panel, create_panel, cutter_panel, cutter_tab, edits, export, instagram, niches, notify, posting, reels, reels_brief, reels_create, reels_discover, reels_panel, review_accounts, youtube, watermark
 from . import config as C
 from . import secrets as _secrets
 from .platform_utils import secure_chmod
@@ -293,6 +293,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_vod()
             if path == "/api/trends":
                 return self._get_trends()
+            if path == "/api/cutter/jobs":
+                return self._json({"ok": True, "jobs": cutter_tab.list_jobs(self.cfg)})
+            if path == "/api/cutter/schedule":
+                return self._json({"ok": True, "items": cutter_tab.list_schedule(self.cfg)})
+            mctm = re.fullmatch(r"/api/cutter/media/([^/]+)/(\d+)", path)
+            if mctm:
+                job = cutter_tab.get_job(self.cfg, mctm.group(1))
+                part = next((p for p in (job or {}).get("parts") or [] if int(p.get("part") or 0) == int(mctm.group(2))), None)
+                fp = cutter_tab.resolve_source(self.cfg, part.get("rel_path") or "") if part else None
+                if not fp:
+                    return self._err(404, "part not found")
+                hdrs = {"Content-Disposition": f'attachment; filename="Part_{int(mctm.group(2)):02d}.mp4"'} if "dl=1" in (query or "") else None
+                return self._send(200, fp.read_bytes(), "video/mp4", hdrs)
+            mctz = re.fullmatch(r"/api/cutter/jobs/([^/]+)/zip", path)
+            if mctz:
+                try:
+                    zp = cutter_tab.zip_all_parts(self.cfg, mctz.group(1))
+                    return self._send(200, zp.read_bytes(), "application/zip", {"Content-Disposition": f'attachment; filename="{zp.name}"'})
+                except cutter_tab.CutterError as e:
+                    return self._err(404, str(e))
             if path == "/api/reels":
                 return self._json(reels.overview(self.cfg))
             if path == "/api/reels/ig-status":
@@ -401,6 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         live = [a for a in accts if a.get("enabled", True)]
         names = {a["id"]: a.get("name") or a["id"] for a in accts}
         for c, d in pairs:
+            d["description"] = export.append_credit(d.get("description") or "", self.cfg, c)
             mine = posts.get(c["id"], [])
             d["posts"] = [{"account_id": p["account_id"], "account_name": names.get(p["account_id"], p["account_id"]),
                            "platform": p["platform"], "status": p["status"], "url": p.get("url") or "",
@@ -598,6 +619,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._err(400, "bad content-length")
             route = self.path.partition("?")[0]
+            if route == "/api/cutter/upload":
+                if n > cutter_tab.MAX_UPLOAD_BYTES:
+                    self.close_connection = True
+                    return self._err(413, "File exceeds 300 MB limit")
+                raw_up = self.rfile.read(n) if n else b""
+                fname = urllib.parse.unquote(self.headers.get("X-Filename") or "video.mp4")
+                try:
+                    saved = cutter_tab.save_source_upload(self.cfg, fname, raw_up)
+                    return self._json({"ok": True, **saved})
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
             if n > (PLAYBOOK_MAX_BODY if route == "/api/playbook" else
                     CLIENT_SECRET_MAX_BODY if route == "/api/google/client-secret" else MAX_BODY):
                 self.close_connection = True
@@ -704,6 +736,56 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:  # noqa: BLE001
                     log.exception("reels_create.create_similar_batch failed")
                     return self._err(500, f"Could not create videos: {e.__class__.__name__}: {e}")
+            if route == "/api/cutter/youtube-lookup":
+                try:
+                    return self._json(cutter_tab.lookup_youtube_meta(self.cfg, str(payload.get("url") or "")))
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            if route == "/api/cutter/plan":
+                try:
+                    job = cutter_tab.plan_job(self.cfg, payload)
+                    return self._json({"ok": True, "job": job})
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            mcte = re.fullmatch(r"/api/cutter/jobs/([^/]+)/export", route)
+            if mcte:
+                try:
+                    job = cutter_tab.export_job_parts(self.cfg, mcte.group(1), custom_cuts=payload.get("cuts"))
+                    return self._json({"ok": True, "job": job})
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            mctc = re.fullmatch(r"/api/cutter/jobs/([^/]+)/parts/(\d+)/copy", route)
+            if mctc:
+                try:
+                    c = cutter_tab.update_part_copy(self.cfg, mctc.group(1), int(mctc.group(2)), payload)
+                    return self._json({"ok": True, "copy": c})
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            mctr = re.fullmatch(r"/api/cutter/jobs/([^/]+)/parts/(\d+)/regenerate", route)
+            if mctr:
+                try:
+                    c = cutter_tab.regenerate_part_copy(self.cfg, mctr.group(1), int(mctr.group(2)))
+                    return self._json({"ok": True, "copy": c})
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            mcts = re.fullmatch(r"/api/cutter/jobs/([^/]+)/schedule", route)
+            if mcts:
+                try:
+                    res = cutter_tab.schedule_parts(
+                        self.cfg, mcts.group(1),
+                        account_id=str(payload.get("account_id") or cutter_tab.DEFAULT_PROFILE_ID),
+                        start_iso=str(payload.get("start_iso") or ""),
+                        gap_minutes=int(payload.get("gap_minutes") or 120),
+                        part_nums=payload.get("part_nums"),
+                        tz_name=str(payload.get("tz_name") or cutter_tab.DEFAULT_TIMEZONE),
+                    )
+                    return self._json(res)
+                except cutter_tab.CutterError as e:
+                    return self._err(400, str(e))
+            mctcc = re.fullmatch(r"/api/cutter/schedule/([^/]+)/cancel", route)
+            if mctcc:
+                ok = cutter_tab.cancel_scheduled_item(self.cfg, mctcc.group(1))
+                return self._json({"ok": ok, "items": cutter_tab.list_schedule(self.cfg)})
             if route == "/api/reels/discover":
                 res = reels_discover.search_similar(
                     self.cfg,
@@ -954,7 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
         if not re.match(r"^https?://", raw, re.IGNORECASE):
             raw = "https://" + raw
         low = raw.lower()
-        out = {"ok": True, "found": False, "name": "", "yt_handle": "", "yt_url": "", "ig_handle": "", "ig_url": ""}
+        out = {"ok": True, "found": False, "name": "", "yt_handle": "", "yt_url": "", "ig_handle": "", "ig_url": "",
+               "source_title": "", "source_hashtags": "", "source_tags": "", "views": None, "likes": None, "comments": None, "category": ""}
         if "youtube.com" in low or "youtu.be" in low:
             try:
                 oe = "https://www.youtube.com/oembed?" + urllib.parse.urlencode({"url": raw, "format": "json"})
@@ -963,14 +1046,52 @@ class Handler(BaseHTTPRequestHandler):
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 author = str(data.get("author_name") or "").strip()
                 aurl = str(data.get("author_url") or "").strip()
+                vtitle = str(data.get("title") or "").strip()
+                tags_set = list(dict.fromkeys(re.findall(r"#([A-Za-z0-9_]{2,40})", vtitle)))
                 handle = ""
                 if "/@" in aurl:
                     handle = "@" + aurl.split("/@", 1)[1].split("/", 1)[0].split("?", 1)[0]
                 elif author:
                     handle = "@" + re.sub(r"\s+", "", author)
-                out.update({"found": bool(author or aurl), "name": author[:60], "yt_handle": handle[:80], "yt_url": aurl[:300]})
+                out.update({"found": bool(author or aurl or vtitle), "name": author[:60], "yt_handle": handle[:80], "yt_url": aurl[:300], "source_title": vtitle[:200], "source_hashtags": " ".join("#" + t for t in tags_set)[:300]})
             except Exception:  # noqa: BLE001
                 pass
+            # Enrich via official YouTube Data API v3 (tags, description hashtags, IG link, views/likes/comments)
+            mvid = re.search(r"(?:v=|youtu\.be/|shorts/|live/)([A-Za-z0-9_-]{11})", raw)
+            if mvid:
+                try:
+                    svc, _mode = reels._yt_service_readonly(self.cfg)
+                    if svc is not None:
+                        vd = svc.videos().list(part="snippet,statistics", id=mvid.group(1)).execute()
+                        items = vd.get("items") or []
+                        if items:
+                            sn = items[0].get("snippet") or {}
+                            st = items[0].get("statistics") or {}
+                            vtitle = str(sn.get("title") or out["source_title"]).strip()
+                            desc = str(sn.get("description") or "").strip()
+                            blob = f"{vtitle}\n{desc}"
+                            htags = list(dict.fromkeys(re.findall(r"#([A-Za-z0-9_]{2,40})", blob)))[:15]
+                            kwtags = [str(t).strip() for t in (sn.get("tags") or []) if str(t).strip()][:15]
+                            # Auto-detect creator's own Instagram handle from their video description
+                            mig = re.search(r"instagram\.com/([A-Za-z0-9._]{2,30})", desc, re.IGNORECASE)
+                            if mig and mig.group(1).lower() not in ("reel", "reels", "p", "explore", "stories"):
+                                igh = "@" + mig.group(1).strip("./")
+                                out["ig_handle"] = igh[:80]
+                                out["ig_url"] = f"https://www.instagram.com/{igh.lstrip('@')}/"
+                            cat_map = {"20": "Gaming", "24": "Entertainment", "23": "Comedy", "22": "People & Blogs", "28": "Tech", "10": "Music", "17": "Sports", "27": "Education"}
+                            out.update({
+                                "found": True,
+                                "name": (str(sn.get("channelTitle") or out["name"])).strip()[:60],
+                                "source_title": vtitle[:200],
+                                "source_hashtags": " ".join("#" + t for t in htags)[:300],
+                                "source_tags": ", ".join(kwtags)[:300],
+                                "views": int(st["viewCount"]) if st.get("viewCount") is not None else None,
+                                "likes": int(st["likeCount"]) if st.get("likeCount") is not None else None,
+                                "comments": int(st["commentCount"]) if st.get("commentCount") is not None else None,
+                                "category": cat_map.get(str(sn.get("categoryId") or ""), str(sn.get("categoryId") or "")),
+                            })
+                except Exception:  # noqa: BLE001
+                    pass
         elif "twitch.tv/" in low:
             m = re.search(r"twitch\.tv/([A-Za-z0-9_]+)", raw, re.IGNORECASE)
             if m and m.group(1).lower() not in ("videos", "directory"):
@@ -994,7 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
                 if nv and not niches.exists(self.cfg, nv):
                     raise ValueError(f"unknown niche '{nv[:40]}'")
             if action == "add":
-                fields = {k: payload[k] for k in ("name", "lang", "niche", "star", "min_messages", "yt_handle", "yt_url", "ig_handle", "ig_url") if k in payload}
+                fields = {k: payload[k] for k in ("name", "lang", "niche", "star", "min_messages", "yt_handle", "yt_url", "ig_handle", "ig_url", "source_title", "source_hashtags") if k in payload}
                 if "star" in fields and fields["star"] is None:
                     fields.pop("star")
                 if fields.get("lang") in ("", None):
@@ -1222,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("vod.submit failed")
             return self._err(500, f"could not queue the job: {e.__class__.__name__}: {e}")
         job = self._plain(res) if isinstance(res, (dict,)) or hasattr(res, "__dict__") else {"id": res}
-        credit = {k: payload.get(k) for k in ("yt_handle", "yt_url", "ig_handle", "ig_url") if payload.get(k)}
+        credit = {k: payload.get(k) for k in ("yt_handle", "yt_url", "ig_handle", "ig_url", "source_title", "source_hashtags") if payload.get(k)}
         if credit and job.get("id"):
             try:
                 vod.update_job(self.cfg, str(job["id"]), credit)
@@ -1737,6 +1858,10 @@ def serve(cfg, port: int = 8765, open_browser: bool = True, rotate_key: bool = F
                         os.replace(tmp, sched_path)
             except Exception as e:  # noqa: BLE001
                 log.warning("clip_schedule tick error: %s", e)
+            try:
+                cutter_tab.run_due_cutter_posts(cfg)
+            except Exception as e:  # noqa: BLE001
+                log.warning("cutter_tab tick error: %s", e)
             clip_sched_stop.wait(30.0)
     threading.Thread(target=_clip_sched_loop, name="clip-scheduler", daemon=True).start()
     try:
@@ -2349,10 +2474,10 @@ load(true);setInterval(()=>load(false).catch(()=>{}),30000);
 
 from . import panel as _panel  # noqa: E402
 
-PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS + analytics_panel.CSS + "</style>", 1)
+PAGE = (PAGE.replace("</style>", _panel.CSS + _panel.FEED_CSS + reels_panel.CSS + cutter_panel.CSS + analytics_panel.CSS + "</style>", 1)
         .replace('<main id="list"></main>', _panel.FEED_HTML + '<main id="list"></main>', 1)
         .replace("</script></body></html>", "</script><script>" + _panel.FEED_JS + "</script></body></html>", 1)
         .replace('<button class="hbtn" id="ex">Export ready clips</button>',
                  '<button class="hbtn" id="ex">Export ready clips</button>' + _panel.BUTTON, 1)
-        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n" + create_panel.HTML + "\n" + analytics_panel.HTML + "\n</div>\n</section>", 1), 1)
-        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script><script>" + create_panel.JS + "</script><script>" + analytics_panel.JS + "</script></body></html>", 1))
+        .replace('<main id="list"></main>', '<main id="list"></main>' + _panel.HTML.replace("</div>\n</section>", reels_panel.HTML + "\n" + create_panel.HTML + "\n" + cutter_panel.HTML + "\n" + analytics_panel.HTML + "\n</div>\n</section>", 1), 1)
+        .replace("</script></body></html>", "</script><script>" + _panel.JS + "</script><script>" + reels_panel.JS + "</script><script>" + create_panel.JS + "</script><script>" + cutter_panel.JS + "</script><script>" + analytics_panel.JS + "</script></body></html>", 1))

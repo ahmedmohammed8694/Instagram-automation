@@ -167,6 +167,7 @@ HTML = r"""
 <a href="#settings/storage" data-sec="storage"><b>Storage</b><small>Clear saved videos &amp; free disk</small></a>
 <a href="#settings/reels" data-sec="reels"><b>Reels</b><small>Sample reels, analysis and scheduling</small></a>
 <a href="#settings/create" data-sec="create"><b>Create Videos</b><small>Generate 3–6 Reels from samples</small></a>
+<a href="#settings/cutter" data-sec="cutter"><b>Video Cutter</b><small>Split long videos into numbered parts</small></a>
 <a href="#settings/analytics" data-sec="analytics"><b>Analytics</b><small>Viral vs flop study across accounts</small></a>
 </nav>
 <div class="cp-main">
@@ -195,6 +196,8 @@ HTML = r"""
   <div class="fld"><label>Streamer YouTube link</label><input type="url" id="sa-ytu" placeholder="https://youtube.com/@..."></div>
   <div class="fld"><label>Streamer Instagram handle (credit)</label><input type="text" id="sa-igh" placeholder="e.g. @carryminati"></div>
   <div class="fld"><label>Streamer Instagram link</label><input type="url" id="sa-igu" placeholder="https://instagram.com/..."></div>
+  <div class="fld" style="grid-column:1/-1"><label>Source video title (auto-filled)</label><input type="text" id="sa-stitle" placeholder="auto-filled from link"></div>
+  <div class="fld" style="grid-column:1/-1"><label>Hashtags (from source / extra)</label><input type="text" id="sa-sht" placeholder="#gaming #bgmi #shorts"></div>
   <div class="csave" style="grid-column:1/-1"><button type="submit" id="sa-btn">Add stream</button><span class="cmsg" id="sa-msg"></span></div>
  </form>
  </div>
@@ -219,6 +222,8 @@ HTML = r"""
   <div class="fld"><label>Streamer YouTube link</label><input type="url" id="v-ytu" placeholder="https://youtube.com/@..."></div>
   <div class="fld"><label>Streamer Instagram handle (credit)</label><input type="text" id="v-igh" placeholder="e.g. @carryminati"></div>
   <div class="fld"><label>Streamer Instagram link</label><input type="url" id="v-igu" placeholder="https://instagram.com/..."></div>
+  <div class="fld" style="grid-column:1/-1"><label>Source video title (auto-filled)</label><input type="text" id="v-stitle" placeholder="auto-filled from link"></div>
+  <div class="fld" style="grid-column:1/-1"><label>Hashtags (from source / extra)</label><input type="text" id="v-sht" placeholder="#gaming #bgmi #shorts"></div>
   <div class="csave" style="grid-column:1/-1"><button type="submit" id="v-btn">Clip this stream</button><span class="cmsg" id="v-msg"></span></div>
  </form>
  <div class="help">Jobs run inside the clipper (<code>python -m clipper start</code>). If it is not running they wait in the queue until it starts.</div>
@@ -438,7 +443,7 @@ function show(on){document.body.classList.toggle("cp",on);$("#gear").classList.t
 function stopTimers(){clearTimeout(trTimer);clearTimeout(vodTimer);clearInterval(liveTimer);vodTimer=liveTimer=null}
 function startTimers(){stopTimers();liveTimer=setInterval(()=>{if(!document.body.classList.contains("cp"))return;loadStreams(true).catch(()=>{});loadAccounts().catch(()=>{})},15000);loadVod()}
 $("#gear").onclick=()=>{if(document.body.classList.contains("cp")){history.replaceState(null,"","#"+(typeof cur!=="undefined"?cur:"pending"));show(false)}else{location.hash="settings/"+curSec}};
-const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage","reels","create","analytics"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
+const SECS=["accounts","streams","vod","post","look","watermark","sound","ai","niches","trends","storage","reels","create","cutter","analytics"],SEC_ALIAS={past:"vod","past-streams":"vod",posting:"post",sound_and_edits:"sound",edits:"sound",data:"storage",cleanup:"storage"};
 let curSec="accounts";
 function selectSec(id){if(!SECS.includes(id))id="accounts";curSec=id;
  document.querySelectorAll("#cp .csec").forEach(x=>x.classList.toggle("on",x.dataset.sec===id));
@@ -686,7 +691,7 @@ async function loadStreams(quiet){const d=await j("/api/streams");streams=d.stre
 $("#st-filter").addEventListener("input",()=>{window.__force=true;renderStreams();window.__force=false});
 function langPick(selId,inId){const s=$(selId),i=$(inId);s.onchange=()=>{i.hidden=s.value!=="other";if(!i.hidden)i.focus()}}
 langPick("#sa-lang","#sa-lang2");langPick("#v-lang","#v-lang2");
-async function autoFillStreamCredit(urlSel,nameSel,ythSel,ytuSel,msgSel){
+async function autoFillStreamCredit(urlSel,nameSel,ythSel,ytuSel,ighSel,iguSel,stitleSel,shtSel,msgSel){
  const u=(val(urlSel)||"").trim();if(!u||u.length<10)return;
  try{
   const r=await post("/api/streams/lookup",{url:u});
@@ -694,18 +699,26 @@ async function autoFillStreamCredit(urlSel,nameSel,ythSel,ytuSel,msgSel){
   if(r.name&&!val(nameSel).trim())$(nameSel).value=r.name;
   if(r.yt_handle&&!val(ythSel).trim())$(ythSel).value=r.yt_handle;
   if(r.yt_url&&!val(ytuSel).trim())$(ytuSel).value=r.yt_url;
-  msg(msgSel,"Auto-filled creator details from link.","ok");
+  if(r.ig_handle&&ighSel&&!val(ighSel).trim())$(ighSel).value=r.ig_handle;
+  if(r.ig_url&&iguSel&&!val(iguSel).trim())$(iguSel).value=r.ig_url;
+  if(r.source_title&&stitleSel&&!val(stitleSel).trim())$(stitleSel).value=r.source_title;
+  if(r.source_hashtags&&shtSel&&!val(shtSel).trim())$(shtSel).value=r.source_hashtags;
+  const stats=[];
+  if(r.views!=null)stats.push(`${Number(r.views).toLocaleString()} views`);
+  if(r.likes!=null)stats.push(`${Number(r.likes).toLocaleString()} likes`);
+  if(r.category)stats.push(r.category);
+  msg(msgSel,"Auto-filled creator, title, hashtags"+(r.ig_handle?", IG handle":"")+(stats.length?" · "+stats.join(", "):""),"ok");
  }catch(e){}
 }
-$("#sa-url")?.addEventListener("change",()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-msg"));
-$("#sa-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-msg"),150));
-$("#v-url")?.addEventListener("change",()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-msg"));
-$("#v-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-msg"),150));
+$("#sa-url")?.addEventListener("change",()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-igh","#sa-igu","#sa-stitle","#sa-sht","#sa-msg"));
+$("#sa-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#sa-url","#sa-name","#sa-yth","#sa-ytu","#sa-igh","#sa-igu","#sa-stitle","#sa-sht","#sa-msg"),150));
+$("#v-url")?.addEventListener("change",()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-igh","#v-igu","#v-stitle","#v-sht","#v-msg"));
+$("#v-url")?.addEventListener("paste",()=>setTimeout(()=>autoFillStreamCredit("#v-url","#v-name","#v-yth","#v-ytu","#v-igh","#v-igu","#v-stitle","#v-sht","#v-msg"),150));
 const langVal=(selId,inId)=>{const v=val(selId);return v==="other"?val(inId).trim().toLowerCase():v};
 $("#st-add").onsubmit=async e=>{e.preventDefault();const b=$("#sa-btn");b.disabled=true;msg("#sa-msg","Adding...");
  try{const lang=langVal("#sa-lang","#sa-lang2");
-  const r=await post("/api/streams",{action:"add",url:val("#sa-url"),name:val("#sa-name"),lang,star:$("#sa-star").checked,min_messages:num("#sa-min"),niche:val("#sa-niche"),yt_handle:val("#sa-yth").trim(),yt_url:val("#sa-ytu").trim(),ig_handle:val("#sa-igh").trim(),ig_url:val("#sa-igu").trim()});
-  msg("#sa-msg",r.message,"ok");["#sa-url","#sa-name","#sa-min","#sa-yth","#sa-ytu","#sa-igh","#sa-igu"].forEach(s=>$(s).value="");$("#sa-star").checked=false;streams=r.streams;watcher=r.watcher||watcher;window.__force=true;renderStreams();window.__force=false}
+  const r=await post("/api/streams",{action:"add",url:val("#sa-url"),name:val("#sa-name"),lang,star:$("#sa-star").checked,min_messages:num("#sa-min"),niche:val("#sa-niche"),yt_handle:val("#sa-yth").trim(),yt_url:val("#sa-ytu").trim(),ig_handle:val("#sa-igh").trim(),ig_url:val("#sa-igu").trim(),source_title:val("#sa-stitle").trim(),source_hashtags:val("#sa-sht").trim()});
+  msg("#sa-msg",r.message,"ok");["#sa-url","#sa-name","#sa-min","#sa-yth","#sa-ytu","#sa-igh","#sa-igu","#sa-stitle","#sa-sht"].forEach(s=>$(s).value="");$("#sa-star").checked=false;streams=r.streams;watcher=r.watcher||watcher;window.__force=true;renderStreams();window.__force=false}
  catch(err){msg("#sa-msg",err.message,"bad")}finally{b.disabled=false}};
 $("#st-body").addEventListener("input",()=>{});
 $("#st-body").addEventListener("change",e=>{if(e.target.classList.contains("sl")&&e.target.value==="__other"){const c=prompt("Language code (for example es):","");const v=(c||"").trim().toLowerCase();
@@ -767,8 +780,8 @@ async function loadVod(){clearTimeout(vodTimer);
   if(any&&!vodEditId&&document.body.classList.contains("cp"))vodTimer=setTimeout(loadVod,3000)}
  catch(e){$("#vod-jobs").innerHTML=`<div class="err">${esc(e.message)}</div>`}}
 $("#vod-form").onsubmit=async e=>{e.preventDefault();const b=$("#v-btn");b.disabled=true;msg("#v-msg","Queueing...");
- try{const r=await post("/api/vod",{url:val("#v-url").trim(),name:val("#v-name").trim(),lang:langVal("#v-lang","#v-lang2"),niche:val("#v-niche"),start:val("#v-start").trim(),end:val("#v-end").trim(),max_clips:num("#v-max")||10,yt_handle:val("#v-yth").trim(),yt_url:val("#v-ytu").trim(),ig_handle:val("#v-igh").trim(),ig_url:val("#v-igu").trim()});
-  msg("#v-msg",r.message||"Queued","ok");["#v-url","#v-yth","#v-ytu","#v-igh","#v-igu"].forEach(s=>$(s).value="");loadVod()}catch(err){msg("#v-msg",err.message,"bad")}finally{b.disabled=false}};
+ try{const r=await post("/api/vod",{url:val("#v-url").trim(),name:val("#v-name").trim(),lang:langVal("#v-lang","#v-lang2"),niche:val("#v-niche"),start:val("#v-start").trim(),end:val("#v-end").trim(),max_clips:num("#v-max")||10,yt_handle:val("#v-yth").trim(),yt_url:val("#v-ytu").trim(),ig_handle:val("#v-igh").trim(),ig_url:val("#v-igu").trim(),source_title:val("#v-stitle").trim(),source_hashtags:val("#v-sht").trim()});
+  msg("#v-msg",r.message||"Queued","ok");["#v-url","#v-yth","#v-ytu","#v-igh","#v-igu","#v-stitle","#v-sht"].forEach(s=>$(s).value="");loadVod()}catch(err){msg("#v-msg",err.message,"bad")}finally{b.disabled=false}};
 $("#vod-jobs").addEventListener("click",async e=>{
  const cb=e.target.closest("[data-cancel]");
  if(cb){cb.disabled=true;try{await post("/api/vod/"+encodeURIComponent(cb.dataset.cancel)+"/cancel",{});toast("Stop requested")}catch(err){toast(err.message,true)}loadVod();return}

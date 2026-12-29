@@ -155,7 +155,7 @@ def credit_block_for_clip(cfg, clip: dict) -> str:
     import json
     data_dir = Path(getattr(cfg, "data_dir", None) or getattr(getattr(cfg, "paths", None), "data_dir", "."))
     name = str(clip.get("display_name") or clip.get("channel") or "").strip()
-    yt_h = yt_u = ig_h = ig_u = orig_url = ""
+    yt_h = yt_u = ig_h = ig_u = orig_url = src_tags = ""
 
     # 1. Check VOD job (Past streams)
     vod_id = str(clip.get("vod_job") or "").strip()
@@ -169,6 +169,7 @@ def credit_block_for_clip(cfg, clip: dict) -> str:
                 yt_u = str(job.get("yt_url") or "").strip()
                 ig_h = str(job.get("ig_handle") or "").strip()
                 ig_u = str(job.get("ig_url") or "").strip()
+                src_tags = str(job.get("source_hashtags") or "").strip()
                 orig_url = str(job.get("url") or "").strip()
         except Exception:  # noqa: BLE001
             pass
@@ -194,6 +195,7 @@ def credit_block_for_clip(cfg, clip: dict) -> str:
                     yt_u = str(e.get("yt_url") or "").strip()
                     ig_h = str(e.get("ig_handle") or "").strip()
                     ig_u = str(e.get("ig_url") or "").strip()
+                    src_tags = str(e.get("source_hashtags") or "").strip()
                     orig_url = u
                     break
         except Exception:  # noqa: BLE001
@@ -209,6 +211,8 @@ def credit_block_for_clip(cfg, clip: dict) -> str:
         lines.append(f"Instagram: {ig_txt}")
     if orig_url:
         lines.append(f"Original video: {orig_url}")
+    if src_tags:
+        lines.append(src_tags)
     return "\n".join(lines)
 
 

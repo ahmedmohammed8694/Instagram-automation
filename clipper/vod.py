@@ -211,6 +211,7 @@ def _public(j: dict) -> dict:
             "max_clips": j.get("max_clips"), "duration": j.get("duration"), "chat": j.get("chat"),
             "yt_handle": j.get("yt_handle") or "", "yt_url": j.get("yt_url") or "",
             "ig_handle": j.get("ig_handle") or "", "ig_url": j.get("ig_url") or "",
+            "source_title": j.get("source_title") or "", "source_hashtags": j.get("source_hashtags") or "",
             "cancel_requested": bool(j.get("cancel")), "rejected": j.get("rejected", 0), "skipped": j.get("skipped", 0)}
 
 
@@ -345,6 +346,9 @@ def update_job(cfg, job_id: str, changes: dict) -> dict:
         for ck in ("yt_handle", "ig_handle"):
             if ck in changes:
                 j[ck] = str(changes.get(ck) or "").strip()[:80] or None
+        for sk in ("source_title", "source_hashtags"):
+            if sk in changes:
+                j[sk] = str(changes.get(sk) or "").strip()[:300] or None
         for uk in ("yt_url", "ig_url"):
             if uk in changes:
                 uv = str(changes.get(uk) or "").strip()[:300]
