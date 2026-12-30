@@ -551,6 +551,12 @@ def resolve_meta(info: dict) -> dict:
             last = e
             time.sleep(1.5 * (i + 1))
     else:
+        msg = str(last)
+        if "getaddrinfo failed" in msg.lower() or "name resolution" in msg.lower():
+            raise RuntimeError(
+                "Could not reach YouTube/platform — DNS lookup failed (no internet or router DNS hiccup). "
+                "Check your Wi-Fi/internet and click Re-run/Resume to try again."
+            )
         raise RuntimeError(f"could not read video metadata: {last}")
     m.update(platform=info["platform"], vid=info["vid"], url=info["url"])
     m.setdefault("channel_id", None)
@@ -738,6 +744,7 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
         ff_dir = str(Path(ffmpeg).parent) if Path(ffmpeg).is_file() else ""
         cmd = [
             ytdlp, "--no-playlist", "--no-warnings",
+            "--retries", "10", "--fragment-retries", "10", "--retry-sleep", "3",
             "-f", "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
             "--merge-output-format", "mp4",
             "-o", str(tmp_mp4),
@@ -771,7 +778,13 @@ def download(cfg, ctl: JobCtl, meta: dict, start: float, end: float, workdir: Pa
             probe_after = _probe_duration(tmp_mp4) if (rc == 0 and tmp_mp4.exists()) else 0.0
             too_short = (span > 60.0 and probe_after < max(15.0, span * 0.1))
         if rc != 0 or not tmp_mp4.exists():
-            raise RuntimeError(f"yt-dlp download failed: {_tail(logf)}")
+            tail_txt = _tail(logf)
+            if "getaddrinfo failed" in tail_txt.lower() or "failed to resolve" in tail_txt.lower():
+                raise RuntimeError(
+                    "Download stopped because DNS lookup failed for the video server "
+                    "(temporary internet/Wi-Fi or router DNS drop). Click Resume/Re-run to retry."
+                )
+            raise RuntimeError(f"yt-dlp download failed: {tail_txt}")
         if too_short:
             tail_txt = _tail(logf)
             _safe_unlink(tmp_mp4)
