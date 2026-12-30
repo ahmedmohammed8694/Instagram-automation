@@ -19,6 +19,17 @@ CSS = r"""
 .ct-prevtxt{font-size:13px;font-weight:700;padding:8px 12px;border-radius:8px;background:#000b;color:#fff;text-align:center;border:1px dashed var(--line)}
 .ct-hook{font-size:11px;padding:3px 7px;border-radius:6px;border:1px solid var(--line);background:var(--field);color:var(--dim);cursor:pointer;text-align:left}
 .ct-hook.on{border-color:var(--acc);color:var(--txt);background:var(--sel)}
+.ct-modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px}
+.ct-modal{width:100%;max-width:420px;max-height:90vh;overflow:auto;background:var(--card,#141726);border:1px solid var(--line);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.ct-modal h3{margin:0;font-size:17px}
+.ct-modal [hidden]{display:none!important}
+.ct-acct-row{display:flex;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid var(--line2);cursor:pointer;font-size:14px}
+.ct-acct-row input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc)}
+.ct-plat{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;color:#fff}
+.ct-plat.instagram{background:#7e22ce}
+.ct-plat.youtube{background:#dc2626}
+.ct-rec-pill{border:1px solid var(--line);background:var(--sunk);color:var(--txt);border-radius:999px;padding:4px 10px;font:inherit;font-size:11px;cursor:pointer}
+.ct-rec-pill:hover{border-color:var(--acc)}
 """
 
 HTML = r"""
@@ -218,6 +229,7 @@ function renderGroups(){
      <span class="badge">${p.duration}s · ${p.size_mb} MB</span>
     </div>
     <video controls preload="none" src="/api/cutter/media/${ctEsc(j.id)}/${p.part}"></video>
+    ${c.scores_line?`<div class="help" title="9-dimension score: Hook, Emotion, Surprise, Humor, Clarity, Payoff, Talk, Share, Rewatch" style="font-size:11px;padding:4px 7px;border-radius:6px;background:var(--field);border:1px solid var(--line2)">${c.analytics_used?"<span style='color:var(--acc-text);font-weight:700'>Analytics</span> · ":""}${ctEsc(c.scores_line)}</div>`:""}
     <div style="display:flex;flex-direction:column;gap:4px">${hooks}</div>
     <textarea class="ct-cap" data-cap="${ctEsc(j.id)}|${p.part}">${ctEsc(c.caption||"")}</textarea>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -280,10 +292,126 @@ ct$("#ct-groups")?.addEventListener("click",async e=>{
   try{await ctPost(`/api/cutter/jobs/${encodeURIComponent(jid)}/schedule`,{account_id:DEFAULT_IG,start_iso:start,gap_minutes:gap,tz_name:"Asia/Kolkata"});await loadCutterSched();switchCtTab("sched")}
   catch(err){alert(err.message)}finally{bb.disabled=false}return}
  const pb=e.target.closest("[data-ctpost]");
- if(pb){const [jid,pn]=pb.dataset.ctpost.split("|");pb.disabled=true;
-  try{await ctPost(`/api/cutter/jobs/${encodeURIComponent(jid)}/schedule`,{account_id:DEFAULT_IG,part_nums:[Number(pn)],start_iso:"",gap_minutes:15,tz_name:"Asia/Kolkata"});await loadCutterSched();switchCtTab("sched")}
-  catch(err){alert(err.message)}finally{pb.disabled=false}}
-});
+ if(pb){const [jid,pn]=pb.dataset.ctpost.split("|");const job=ctJobs.find(x=>x.id===jid);const part=job?(job.parts||[]).find(x=>String(x.part)===String(pn)):null;openCtPostModal(jid,Number(pn),part?`${part.name} · ${job.group_label}`:`Part ${pn}`,pb)}});
+
+async function openCtPostModal(jid,partNum,title,triggerBtn){
+ document.querySelectorAll(".ct-modal-bg").forEach(el=>el.remove());
+ const bg=document.createElement("div");bg.className="ct-modal-bg";
+ const box=document.createElement("div");box.className="ct-modal";
+ bg.appendChild(box);
+ bg.addEventListener("click",ev=>{if(ev.target===bg)bg.remove()});
+ box.innerHTML=`<h3>Post or Schedule…</h3><div class="help" style="margin:-6px 0 0">${ctEsc(title)}</div><div id="ct-m-accts" class="help">Loading connected accounts…</div>
+  <label class="chk" style="margin-top:4px"><input type="checkbox" id="ct-m-sched"> <span>Schedule for later (IG &amp; YT)</span></label>
+  <div id="ct-m-sched-box" hidden style="display:flex;flex-direction:column;gap:8px;padding:8px;border:1px solid var(--line2);border-radius:8px;background:var(--sunk)">
+   <div style="display:flex;gap:10px;font-size:12px">
+    <label class="chk"><input type="radio" name="ct-m-smode" value="same" checked> <span>Same time (merged)</span></label>
+    <label class="chk"><input type="radio" name="ct-m-smode" value="each"> <span>Per account (individual)</span></label>
+   </div>
+   <div id="ct-m-same-wrap"><input type="datetime-local" id="ct-m-dt" style="width:100%;background:var(--field);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px"></div>
+   <div id="ct-m-each-wrap" hidden style="display:flex;flex-direction:column;gap:6px"></div>
+   <div id="ct-m-recs" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div>
+  </div>
+  <div class="cmsg" id="ct-m-msg"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+   <button type="button" class="cbtn" id="ct-m-go" style="background:var(--acc);color:var(--acc-ink);border-color:transparent;font-weight:700" disabled>Choose an account</button>
+   <button type="button" class="cbtn" id="ct-m-close">Close</button>
+  </div>`;
+ document.body.appendChild(bg);
+ box.querySelector("#ct-m-close").addEventListener("click",()=>bg.remove());
+
+ let accts=[];
+ try{
+  const d=await ctGet("/api/accounts");
+  accts=(d.accounts||[]).filter(a=>a.enabled!==false&&(a.platform==="instagram"||a.platform==="youtube"));
+ }catch(err){box.querySelector("#ct-m-accts").textContent="Could not load accounts: "+err.message;return}
+ const acctsBox=box.querySelector("#ct-m-accts");
+ if(!accts.length){acctsBox.innerHTML='<div class="cmsg bad">No connected Instagram or YouTube accounts. Connect one in Settings → Accounts.</div>';return}
+
+ const defDt=new Date(Date.now()+15*60*1000);
+ const pad=n=>String(n).padStart(2,"0");
+ const fmtLocal=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+ box.querySelector("#ct-m-dt").value=fmtLocal(defDt);
+
+ acctsBox.innerHTML=accts.map(a=>{
+  const lbl=a.name||a.handle||a.id;
+  const plat=a.platform==="youtube"?"YouTube":"Instagram";
+  return `<label class="ct-acct-row"><input type="checkbox" class="ct-m-cb" value="${ctEsc(a.id)}"${a.id===DEFAULT_IG?" checked":""}> <b>${ctEsc(lbl)}</b> <span class="ct-plat ${ctEsc(a.platform)}">${plat}</span></label>`;
+ }).join("");
+
+ const schedCb=box.querySelector("#ct-m-sched");
+ const schedBox=box.querySelector("#ct-m-sched-box");
+ const sameWrap=box.querySelector("#ct-m-same-wrap");
+ const eachWrap=box.querySelector("#ct-m-each-wrap");
+ const goBtn=box.querySelector("#ct-m-go");
+ const msgEl=box.querySelector("#ct-m-msg");
+
+ const getSel=()=>[...box.querySelectorAll(".ct-m-cb:checked")].map(el=>el.value);
+ const getMode=()=>box.querySelector('input[name="ct-m-smode"]:checked')?.value||"same";
+
+ function refreshEach(){
+  const sel=getSel();
+  const base=box.querySelector("#ct-m-dt").value||fmtLocal(defDt);
+  eachWrap.innerHTML=sel.map(id=>{
+   const a=accts.find(x=>x.id===id)||{id};
+   return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><span>${ctEsc(a.name||a.handle||id)}</span><input type="datetime-local" class="ct-m-edt" data-aid="${ctEsc(id)}" value="${ctEsc(base)}" style="background:var(--field);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12px"></div>`;
+  }).join("");
+ }
+ function syncGo(){
+  const n=getSel().length;
+  goBtn.disabled=n===0;
+  if(!n)goBtn.textContent="Choose an account";
+  else if(schedCb.checked)goBtn.textContent=`Schedule (${n})`;
+  else goBtn.textContent=n===1?"Post to 1 account":`Post to ${n} accounts`;
+  if(schedCb.checked&&getMode()==="each")refreshEach();
+ }
+ acctsBox.addEventListener("change",syncGo);
+ schedCb.addEventListener("change",()=>{schedBox.hidden=!schedCb.checked;syncGo()});
+ box.querySelectorAll('input[name="ct-m-smode"]').forEach(r=>r.addEventListener("change",()=>{
+  const each=getMode()==="each";sameWrap.hidden=each;eachWrap.hidden=!each;if(each)refreshEach();
+ }));
+ syncGo();
+
+ fetch("/api/analytics/recommend-times?timezone=Asia/Kolkata").then(r=>r.ok?r.json():null).then(d=>{
+  const recs=(d&&Array.isArray(d.slots)?d.slots:[]).slice(0,3);
+  if(!recs.length)return;
+  const rbox=box.querySelector("#ct-m-recs");
+  rbox.innerHTML=`<span class="help" style="width:100%">Recommended times (from Analytics):</span>`+recs.map(s=>`<button type="button" class="ct-rec-pill" data-iso="${ctEsc(s.iso||s.local_iso||"")}">${ctEsc(s.label||s.display||s.iso||"")}</button>`).join("");
+  rbox.addEventListener("click",ev=>{
+   const pill=ev.target.closest(".ct-rec-pill");if(!pill)return;
+   const iso=(pill.dataset.iso||"").slice(0,16);if(!iso)return;
+   box.querySelector("#ct-m-dt").value=iso;
+   box.querySelectorAll(".ct-m-edt").forEach(el=>el.value=iso);
+  });
+ }).catch(()=>{});
+
+ goBtn.addEventListener("click",async()=>{
+  const sel=getSel();if(!sel.length)return;
+  goBtn.disabled=true;msgEl.className="cmsg";
+  const isSched=schedCb.checked;
+  const payload={account_ids:sel,part_nums:[partNum],tz_name:"Asia/Kolkata",immediate:!isSched};
+  if(isSched){
+   if(getMode()==="each"){
+    const smap={};box.querySelectorAll(".ct-m-edt").forEach(el=>{if(el.value)smap[el.dataset.aid]=el.value});
+    payload.schedule_map=smap;payload.start_iso=box.querySelector("#ct-m-dt").value||"";
+   }else{
+    payload.start_iso=box.querySelector("#ct-m-dt").value||"";
+   }
+   msgEl.textContent=`Scheduling Part ${partNum} for ${sel.length} account(s)…`;
+  }else{
+   msgEl.textContent=`Posting Part ${partNum} to ${sel.length} account(s)…`;
+  }
+  try{
+   const res=await ctPost(`/api/cutter/jobs/${encodeURIComponent(jid)}/schedule`,payload);
+   await loadCutterSched();
+   if(!isSched&&Array.isArray(res.posted_results)){
+    const errs=res.posted_results.filter(r=>r.status==="failed");
+    const okN=res.posted_results.filter(r=>r.status==="published").length;
+    if(errs.length){msgEl.className="cmsg bad";msgEl.textContent=`Posted ${okN}, failed ${errs.length}: ${errs[0].error||""}`;goBtn.disabled=false;return}
+   }
+   bg.remove();switchCtTab("sched");
+  }catch(err){msgEl.className="cmsg bad";msgEl.textContent=err.message;goBtn.disabled=false}
+ });
+}
 ct$("#ct-sched-list")?.addEventListener("click",async e=>{
  const cb=e.target.closest("[data-ctcancel]");if(!cb)return;
  await ctPost(`/api/cutter/schedule/${encodeURIComponent(cb.dataset.ctcancel)}/cancel`,{});loadCutterSched();

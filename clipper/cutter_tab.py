@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import accounts, ai, instagram, reels, reels_brief
+from . import accounts, ai, copy_engine, instagram, reels, reels_brief, youtube
 
 log = logging.getLogger("clipper.cutter_tab")
 _LOCK = threading.RLock()
@@ -475,8 +475,26 @@ def export_job_parts(cfg, job_id: str, custom_cuts: list[dict[str, Any]] | None 
             raise CutterError(f"Part {idx} exceeds the {MAX_PART_LENGTH}s max length.")
         dst = out_dir / f"part_{idx:02d}.mp4"
         _render_part_mp4(src, dst, s, e, details, idx)
-        # Step 6: Generate copy using ONLY this part (no future plot points!)
+        # Step 6: Generate copy using ONLY this part (no future plot points!) with Analytics + 9-dimension scores
         copy = _default_part_copy(details, idx, total, "")
+        try:
+            gen = copy_engine.generate_best_copy(
+                cfg,
+                title=f"{details['series_name']} Ep{details['episode_number']} Pt {idx}",
+                format_label="Vertical 9:16 Series Reel",
+                content=f"Part {idx} of {total} of {details['series_name']} Episode {details['episode_number']}",
+                duration_s=round(e - s, 1),
+                no_spoilers=True,
+                caption_max=CAPTION_MAX,
+                hashtag_limit=min(15, HASHTAGS_MAX),
+                use_ai=False,
+            )
+            copy["scores"] = gen["scores"]
+            copy["scores_line"] = gen["scores_line"]
+            copy["top_scores_line"] = gen["top_scores_line"]
+            copy["analytics_used"] = gen["analytics_used"]
+        except Exception:  # noqa: BLE001
+            pass
         overlay = _overlay_text_for(details, idx) if details.get("add_text") else ""
         exported.append({
             "part": idx,
@@ -504,7 +522,7 @@ def export_job_parts(cfg, job_id: str, custom_cuts: list[dict[str, Any]] | None 
 
 
 def regenerate_part_copy(cfg, job_id: str, part_num: int) -> dict[str, Any]:
-    """Generate/regenerate 3 hooks, caption (<=2200), hashtags & CTA for one part (using AI when available)."""
+    """Generate/regenerate 3 hooks, caption (<=2200), hashtags, CTA & 9-dimension scores using Analytics."""
     job = get_job(cfg, job_id)
     if not job:
         raise CutterError("Cutter job not found.")
@@ -515,30 +533,34 @@ def regenerate_part_copy(cfg, job_id: str, part_num: int) -> dict[str, Any]:
     transcript = reels_brief.transcribe_video(cfg, pfile) if pfile else ""
     total = len(job.get("parts") or [])
     details = job["details"]
-    copy = _default_part_copy(details, int(part_num), total, transcript)
-    try:
-        prompt = (
-            f"Write social copy for ONLY Part {part_num} of {total} of '{details['series_name']}' Episode {details['episode_number']}.\n"
-            f"Transcript of THIS part only: {transcript[:1200] or '(no speech)'}\n"
-            "Rules: do NOT reveal later plot points, do NOT mislead or promise virality, keep caption <= 2200 chars.\n"
-            'Return ONLY JSON: {"hooks":["h1","h2","h3"],"caption":"...","hashtags":["#t1"],"cta":"..."}'
-        )
-        raw = ai.run_claude_raw(cfg, prompt)
-        obj = reels_brief._extract_json_obj(raw or "")
-        if obj:
-            hooks = [str(x).strip() for x in (obj.get("hooks") or copy["hooks"]) if str(x).strip()][:3]
-            tags = [("#" + str(x).strip().lstrip("#")) for x in (obj.get("hashtags") or copy["hashtags"]) if str(x).strip()][:HASHTAGS_MAX]
-            copy = {
-                "hooks": hooks or copy["hooks"],
-                "selected_hook": (hooks or copy["hooks"])[0],
-                "caption": str(obj.get("caption") or copy["caption"]).strip()[:CAPTION_MAX],
-                "hashtags": tags or copy["hashtags"],
-                "cta": str(obj.get("cta") or copy["cta"]).strip()[:200],
-                "cover_s": float(part.get("copy", {}).get("cover_s") or 1.0),
-                "ai_used": True,
-            }
-    except Exception:  # noqa: BLE001
-        pass
+    prev_copy = part.get("copy") or {}
+    gen = copy_engine.generate_best_copy(
+        cfg,
+        title=f"{details['series_name']} Ep{details['episode_number']} Pt {part_num}",
+        format_label="Vertical 9:16 Series Reel",
+        content=transcript or f"Part {part_num} of {total} of {details['series_name']} Episode {details['episode_number']}",
+        duration_s=float(part.get("duration") or 0.0),
+        base_hashtags=prev_copy.get("hashtags") if isinstance(prev_copy.get("hashtags"), list) else None,
+        existing_scores=copy_engine.extract_scores(prev_copy),
+        no_spoilers=True,
+        caption_max=CAPTION_MAX,
+        hashtag_limit=min(15, HASHTAGS_MAX),
+        use_ai=True,
+    )
+    copy = {
+        "hooks": gen["hooks"],
+        "selected_hook": gen["selected_hook"],
+        "caption": gen["caption"],
+        "description": gen["description"],
+        "hashtags": gen["hashtags"],
+        "cta": gen["cta"],
+        "scores": gen["scores"],
+        "scores_line": gen["scores_line"],
+        "top_scores_line": gen["top_scores_line"],
+        "analytics_used": gen["analytics_used"],
+        "cover_s": float(prev_copy.get("cover_s") or 1.0),
+        "ai_used": gen["ai_used"],
+    }
     with _LOCK:
         jobs = _load_jobs_unlocked(cfg)
         for j in jobs:
@@ -613,12 +635,15 @@ def schedule_parts(
     job_id: str,
     *,
     account_id: str = DEFAULT_PROFILE_ID,
+    account_ids: list[str] | None = None,
+    schedule_map: dict[str, str] | None = None,
     start_iso: str = "",
     gap_minutes: int = 120,
     part_nums: list[int] | None = None,
     tz_name: str = DEFAULT_TIMEZONE,
+    immediate: bool = False,
 ) -> dict[str, Any]:
-    """Schedule one or all parts in strict order. Blocks without rights_confirmed."""
+    """Schedule one or all parts in strict order across one or more IG/YT accounts. Blocks without rights_confirmed."""
     job = get_job(cfg, job_id)
     if not job:
         raise CutterError("Cutter job not found.")
@@ -632,40 +657,61 @@ def schedule_parts(
     if not parts:
         raise CutterError("No parts available to schedule.")
 
+    target_accounts: list[str] = []
+    for aid in (account_ids if isinstance(account_ids, list) and account_ids else [account_id or DEFAULT_PROFILE_ID]):
+        s = str(aid or "").strip()
+        if s and s not in target_accounts:
+            target_accounts.append(s)
+    if not target_accounts:
+        raise CutterError("Select at least one account.")
+
     tzn, tz = _safe_tz(tz_name)
+    smap = schedule_map if isinstance(schedule_map, dict) else {}
+
+    def _parse_dt(val: str, fallback: datetime) -> datetime:
+        if not val:
+            return fallback
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        return dt.astimezone(tz)
+
+    default_base = datetime.now(tz) if immediate else (datetime.now(tz) + timedelta(minutes=10))
     try:
-        dt0 = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00")) if start_iso else (datetime.now(tz) + timedelta(minutes=10))
-        if dt0.tzinfo is None:
-            dt0 = dt0.replace(tzinfo=tz)
-        dt0 = dt0.astimezone(tz)
+        dt0 = _parse_dt(start_iso, default_base)
     except Exception as e:  # noqa: BLE001
         raise CutterError(f"Invalid start time: {e}") from e
 
-    gap = timedelta(minutes=max(15, min(1440, int(gap_minutes or 120))))
+    gap = timedelta(minutes=0 if immediate else max(15, min(1440, int(gap_minutes or 120))))
     batch_id = f"cb-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
     created: list[dict[str, Any]] = []
     with _LOCK:
         data = _read_json(_sched_path(cfg), {"items": []})
         rows = data.get("items") if isinstance(data, dict) else []
-        for idx, p in enumerate(parts):
-            when = (dt0 + gap * idx).isoformat(timespec="minutes")
-            row = {
-                "id": f"cp-{uuid.uuid4().hex[:8]}",
-                "batch_id": batch_id,
-                "job_id": job_id,
-                "group_label": job.get("group_label") or job_id,
-                "part": int(p["part"]),
-                "name": p["name"],
-                "account_id": str(account_id or DEFAULT_PROFILE_ID),
-                "scheduled_for": when,
-                "timezone": tzn,
-                "status": "scheduled",
-                "published_id": "",
-                "error": "",
-                "created_at": _now_iso(),
-            }
-            rows.append(row)
-            created.append(row)
+        for aid in target_accounts:
+            try:
+                acct_base = _parse_dt(str(smap.get(aid) or "").strip(), dt0) if not immediate else dt0
+            except Exception as e:  # noqa: BLE001
+                raise CutterError(f"Invalid schedule time for {aid}: {e}") from e
+            for idx, p in enumerate(parts):
+                when = (acct_base + gap * idx).isoformat(timespec="minutes")
+                row = {
+                    "id": f"cp-{uuid.uuid4().hex[:8]}",
+                    "batch_id": f"{batch_id}-{aid}",
+                    "job_id": job_id,
+                    "group_label": job.get("group_label") or job_id,
+                    "part": int(p["part"]),
+                    "name": p["name"],
+                    "account_id": aid,
+                    "scheduled_for": when,
+                    "timezone": tzn,
+                    "status": "scheduled",
+                    "published_id": "",
+                    "error": "",
+                    "created_at": _now_iso(),
+                }
+                rows.append(row)
+                created.append(row)
         _write_json_atomic(_sched_path(cfg), {"version": 1, "updated_at": _now_iso(), "items": rows})
     return {"ok": True, "batch_id": batch_id, "scheduled": created, "items": list_schedule(cfg)}
 
@@ -696,24 +742,32 @@ def _publish_single_scheduled(cfg, row: dict[str, Any]) -> str:
     if not media:
         raise CutterError("Part MP4 file missing.")
     acct = accounts.get(cfg, row["account_id"])
-    if not acct or acct.get("platform") != "instagram":
-        raise CutterError(f"Instagram account '{row['account_id']}' not found.")
-    used, total = instagram.quota_for(cfg, acct)
-    if used >= total:
-        raise CutterError(f"Live Instagram publishing limit reached ({used}/{total}).")
+    if not acct:
+        raise CutterError(f"Account '{row['account_id']}' not found.")
     copy = part.get("copy") or {}
     clip_like = {
         "id": row["id"],
         "video": str(media),
+        "path": str(media),
         "title": f"{job['details']['series_name']} Ep{job['details']['episode_number']} Pt {part['part']}",
         "caption": copy.get("caption") or "",
         "description": copy.get("caption") or "",
         "hashtags": copy.get("hashtags") or [],
+        "tags": copy.get("hashtags") or [],
         "share_to_feed": True,
         "thumb_offset": int(float(copy.get("cover_s") or 1.0) * 1000),
     }
-    res = instagram.publish_to(cfg, acct, clip_like)
-    return str((res or ("", ""))[0] or "published")
+    plat = acct.get("platform")
+    if plat == "instagram":
+        used, total = instagram.quota_for(cfg, acct)
+        if used >= total:
+            raise CutterError(f"Live Instagram publishing limit reached ({used}/{total}).")
+        res = instagram.publish_to(cfg, acct, clip_like)
+        return str((res or ("", ""))[0] or "published")
+    if plat == "youtube":
+        res = youtube.upload_to(cfg, acct, clip_like)
+        return str((res or ("", ""))[0] or "published")
+    raise CutterError(f"Unsupported platform '{plat}' for account '{row['account_id']}'.")
 
 
 def run_due_cutter_posts(cfg, now: datetime | None = None) -> list[dict[str, Any]]:

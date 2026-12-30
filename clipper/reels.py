@@ -1186,7 +1186,7 @@ def _match_score(title: str, desc: str, duration_s: int, profile: dict[str, Any]
 
 
 def _youtube_api_key() -> str:
-    for name in ("youtube_api", "youtube:api_key"):
+    for name in ("key:youtube_api", "youtube_api", "youtube:api_key"):
         try:
             v = secrets.get(name)
             if v:
@@ -1576,44 +1576,27 @@ def generate_item_copy(cfg, item_id: str) -> dict[str, Any]:
     src_url = item.get("url") or ""
     credit_line = f"Credit: {creator}" + (f" ({src_url})" if src_url else "")
 
-    hook = f"Wait for the ending — {item.get('title') or 'you need to see this'}!"[:120]
-    cta = "Follow for more daily highlights! What did you think? Comment below."
-    hashtags = _default_hashtags(base_tags, niche)
+    from . import copy_engine
+    gen = copy_engine.generate_best_copy(
+        cfg,
+        title=item.get("title") or "Short highlight",
+        format_label="Vertical 9:16 Reel / YouTube Short",
+        content=f"Winning pattern: {pattern}. " + str(item.get("description") or item.get("caption") or ""),
+        duration_s=float(item.get("duration_s") or 0.0),
+        credit_line=credit_line,
+        niche=niche,
+        base_hashtags=list(base_tags) + _default_hashtags(base_tags, niche),
+        existing_scores=copy_engine.extract_scores(item),
+        use_ai=True,
+    )
+    hook = gen["hook_line"]
+    cta = gen["cta"]
+    yt_title = gen["yt_title"]
+    hashtags = gen["hashtags"]
+    caption = gen["caption"]
+    description = gen["description"]
+    ai_used = gen["ai_used"]
     keywords = list(dict.fromkeys([str(k).strip() for k in (base_kws + [niche, "shorts", "reels"]) if str(k).strip()]))[:15]
-    yt_title = (item.get("title") or hook)[:95]
-    caption = f"{hook}\n\n{cta}\n\n{credit_line}\n\n{' '.join(hashtags)}"
-    description = f"{hook}\n\n{cta}\n\n{credit_line}\n\n{' '.join(hashtags)}"
-
-    ai_used = False
-    try:
-        perf_fb = _performance_feedback_summary(cfg)
-        fb_line = f"\nPast performance feedback:\n{perf_fb}\n" if perf_fb else ""
-        prompt = (
-            "Write short-form social copy for a vertical 9:16 Reel / YouTube Short.\n"
-            f"Video title: {item.get('title')}\nCreator: {creator}\nSource URL: {src_url}\n"
-            f"Winning pattern: {pattern}\nNiche: {niche or 'general'}\n{fb_line}"
-            "Return ONLY JSON with keys:\n"
-            '{"hook_line":"...","cta":"...","yt_title":"max 95 chars","caption":"...","description":"...","hashtags":["#t1"],"keywords":["k1"]}\n'
-            "Include 8 to 15 relevant hashtags. Keep credit line intact."
-        )
-        raw = ai.run_claude_raw(cfg, prompt)
-        obj = _extract_any_json(raw or "")
-        if isinstance(obj, dict) and obj:
-            hook = str(obj.get("hook_line") or hook).strip()[:160]
-            cta = str(obj.get("cta") or cta).strip()[:200]
-            yt_title = str(obj.get("yt_title") or yt_title).strip()[:95]
-            raw_tags = [str(t).strip() for t in (obj.get("hashtags") or []) if str(t).strip()]
-            hashtags = _default_hashtags(raw_tags + base_tags, niche)[:15]
-            keywords = list(dict.fromkeys([str(k).strip() for k in (obj.get("keywords") or keywords) if str(k).strip()]))[:15]
-            caption = str(obj.get("caption") or f"{hook}\n\n{cta}").strip()
-            if credit_line not in caption:
-                caption = f"{caption}\n\n{credit_line}"
-            description = str(obj.get("description") or caption).strip()
-            if credit_line not in description:
-                description = f"{description}\n\n{credit_line}"
-            ai_used = True
-    except Exception:  # noqa: BLE001
-        pass
 
     meta = {
         "hook_line": hook,
@@ -1624,6 +1607,10 @@ def generate_item_copy(cfg, item_id: str) -> dict[str, Any]:
         "description": description,
         "hashtags": hashtags,
         "keywords": keywords,
+        "scores": gen["scores"],
+        "scores_line": gen["scores_line"],
+        "top_scores_line": gen["top_scores_line"],
+        "analytics_used": gen["analytics_used"],
         "cover_frame_s": 1.0,
         "audio_choice": "original",
         "share_to_facebook": False,

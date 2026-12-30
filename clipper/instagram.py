@@ -394,11 +394,11 @@ def _progress(clip_id: str, text: str, cb=None):
         cb(text)
 
 
-def _prepare_ig_mp4(path: Path, max_bytes: int = 25_000_000) -> tuple[Path, bool]:
-    """Compress oversized clips (>25 MB / high bitrate 60 fps) into an IG-safe temp MP4.
+def _prepare_ig_mp4(path: Path, max_bytes: int = 12_000_000, force: bool = False) -> tuple[Path, bool]:
+    """Compress oversized clips (>12 MB) or retry-failed clips into a verified IG-safe 720x1280 MP4.
     Never modifies the original clip file. Returns (upload_path, is_temp)."""
     try:
-        if path.stat().st_size <= max_bytes:
+        if not force and path.stat().st_size <= max_bytes:
             return path, False
     except OSError:
         return path, False
@@ -415,10 +415,12 @@ def _prepare_ig_mp4(path: Path, max_bytes: int = 25_000_000) -> tuple[Path, bool
     cmd = [
         ff, "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(path),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-        "-maxrate", "4000k", "-bufsize", "8000k",
+        "-vf", "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2",
+        "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+        "-preset", "veryfast", "-crf", "27",
+        "-maxrate", "1200k", "-bufsize", "2400k",
         "-pix_fmt", "yuv420p", "-r", "30",
-        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "96k",
         "-movflags", "+faststart",
         str(tmp_path),
     ]
@@ -503,8 +505,29 @@ def publish_to(cfg, acct: dict, clip: dict, dry_run: bool = False, progress=None
                 except OSError:
                     pass
         _progress(cid, f"uploading {len(data) / 1e6:.1f} MB", cb)
-        up = _call("POST", d.get("uri") or f"{RUPLOAD}/{ver}/{container}", tok, body=data, scheme="OAuth", timeout=600,
-                   headers={"offset": "0", "file_size": str(len(data)), "Content-Type": "application/octet-stream"})
+        try:
+            up = _call("POST", d.get("uri") or f"{RUPLOAD}/{ver}/{container}", tok, body=data, scheme="OAuth", timeout=600,
+                       headers={"offset": "0", "file_size": str(len(data)), "Content-Type": "application/octet-stream"})
+        except IGError as up_err:
+            if "ProcessingFailedError" not in str(up_err):
+                raise
+            # Retry once with a fresh container and H.264 Main Level 4.0 <=2.5 Mbps re-encode
+            _progress(cid, "retrying upload (IG-safe Main profile)", cb)
+            retry_path, retry_tmp = _prepare_ig_mp4(path, force=True)
+            try:
+                retry_data = retry_path.read_bytes()
+            finally:
+                if retry_tmp:
+                    try:
+                        retry_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            d = _call("POST", f"{GRAPH}/{ver}/{uid}/media", tok, form=form)
+            container = d.get("id")
+            if not container:
+                raise IGError("Instagram did not return a container id on retry")
+            up = _call("POST", d.get("uri") or f"{RUPLOAD}/{ver}/{container}", tok, body=retry_data, scheme="OAuth", timeout=600,
+                       headers={"offset": "0", "file_size": str(len(retry_data)), "Content-Type": "application/octet-stream"})
         if up.get("success") is False:
             raise IGError("upload rejected: " + mask(up.get("message", ""), tok))
         _progress(cid, "Instagram is processing the video", cb)

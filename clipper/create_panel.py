@@ -110,10 +110,15 @@ async function loadCreateTab(){
    if(!vids.length){
     sbox.innerHTML='<div class="help">No saved local videos found yet. Clip a stream or upload a sample video first.</div>';
    }else{
-    sbox.innerHTML=vids.map(v=>`<label style="display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line2);background:var(--field);border-radius:var(--radius-sm);padding:7px 9px;cursor:pointer;font-size:12px">
+    sbox.innerHTML=vids.map(v=>`<div style="display:flex;flex-direction:column;gap:6px;border:1px solid var(--line2);background:var(--field);border-radius:var(--radius-sm);padding:8px 9px;font-size:12px">
+    <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
      <input type="checkbox" class="cv-chk" data-rel="${cvEsc(v.rel_path)}"${cvSel.has(v.rel_path)?" checked":""}>
      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis"><b>${cvEsc(v.name||v.rel_path)}</b><br><span class="help">${cvEsc(v.source_type)} · ${cvEsc(v.size_mb)} MB</span></span>
-    </label>`).join("");
+    </label>
+    <div style="display:flex;justify-content:flex-end">
+     <button type="button" class="cbtn cv-prev-btn" data-rel="${cvEsc(v.rel_path)}" data-name="${cvEsc(v.name||v.rel_path)}" data-meta="${cvEsc(v.source_type)} · ${cvEsc(v.size_mb)} MB" style="padding:3px 9px;font-size:11px">Preview</button>
+    </div>
+   </div>`).join("");
    }
   }
   renderCreated(rd.items||[]);
@@ -125,6 +130,40 @@ cv$("#cv-sources")?.addEventListener("change",e=>{
  if(cb.checked)cvSel.add(cb.dataset.rel);else cvSel.delete(cb.dataset.rel);
  updateSrcCnt();
 });
+cv$("#cv-sources")?.addEventListener("click",e=>{
+ const pb=e.target.closest(".cv-prev-btn");if(!pb)return;
+ e.preventDefault();
+ openCvPreview(pb.dataset.rel,pb.dataset.name,pb.dataset.meta);
+});
+function openCvPreview(rel,name,meta){
+ document.querySelectorAll(".cv-modal-bg").forEach(el=>el.remove());
+ const bg=document.createElement("div");
+ bg.className="cv-modal-bg";
+ bg.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px";
+ const box=document.createElement("div");
+ box.style.cssText="width:100%;max-width:520px;background:var(--card,#141726);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;box-shadow:0 18px 50px rgba(0,0,0,.6)";
+ const selNow=cvSel.has(rel);
+ box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+   <div style="min-width:0"><b style="font-size:14px;word-break:break-word">${cvEsc(name)}</b><div class="help">${cvEsc(meta)}</div></div>
+   <button type="button" class="cbtn cv-m-x" style="padding:4px 10px;font-size:12px">Close</button>
+  </div>
+  <video controls autoplay playsinline preload="metadata" src="/api/reels/saved-media?rel=${encodeURIComponent(rel)}" style="width:100%;max-height:62vh;background:#000;border-radius:8px;display:block"></video>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+   <button type="button" class="cbtn cv-m-sel" style="background:var(--acc);color:var(--acc-ink);border-color:transparent;font-weight:700">${selNow?"Unselect video":"Select this video"}</button>
+   <a class="cbtn" style="text-decoration:none;font-size:12px" href="/api/reels/saved-media?rel=${encodeURIComponent(rel)}" target="_blank">Open in tab</a>
+  </div>`;
+ bg.appendChild(box);
+ const close=()=>bg.remove();
+ bg.addEventListener("click",ev=>{if(ev.target===bg)close()});
+ box.querySelector(".cv-m-x").addEventListener("click",close);
+ box.querySelector(".cv-m-sel").addEventListener("click",()=>{
+  if(cvSel.has(rel))cvSel.delete(rel);else cvSel.add(rel);
+  document.querySelectorAll(".cv-chk").forEach(c=>{if(c.dataset.rel===rel)c.checked=cvSel.has(rel)});
+  updateSrcCnt();
+  close();
+ });
+ document.body.appendChild(bg);
+}
 cv$("#cv-clr")?.addEventListener("click",()=>{
  cvSel.clear();
  document.querySelectorAll(".cv-chk").forEach(c=>c.checked=false);

@@ -321,6 +321,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(reels.instagram_profile_status(self.cfg, account_id=aid))
             if path == "/api/reels/saved-videos":
                 return self._json({"ok": True, "videos": reels_brief.list_saved_videos(self.cfg)})
+            if path == "/api/reels/saved-media":
+                qs = urllib.parse.parse_qs(query or "")
+                rel = (qs.get("rel") or [""])[0]
+                fp = reels_brief.resolve_saved_path(self.cfg, rel)
+                if not fp:
+                    return self._err(404, "video not found")
+                ctype_map = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska"}
+                ctype = ctype_map.get(fp.suffix.lower(), "video/mp4")
+                size = fp.stat().st_size
+                rng = self.headers.get("Range") or ""
+                m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+                if m_rng:
+                    start = int(m_rng.group(1)) if m_rng.group(1) else 0
+                    end = int(m_rng.group(2)) if m_rng.group(2) else size - 1
+                    end = min(end, size - 1)
+                    if start > end or start >= size:
+                        return self._send(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    with fp.open("rb") as fh:
+                        fh.seek(start)
+                        chunk = fh.read(end - start + 1)
+                    return self._send(206, chunk, ctype, {
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes {start}-{end}/{size}",
+                    })
+                return self._send(200, fp.read_bytes(), ctype, {"Accept-Ranges": "bytes"})
             if path == "/api/reels/briefs":
                 return self._json({"ok": True, "briefs": reels_brief.list_briefs(self.cfg)})
             if path == "/api/reels/hashtag-quota":
@@ -771,14 +796,26 @@ class Handler(BaseHTTPRequestHandler):
             mcts = re.fullmatch(r"/api/cutter/jobs/([^/]+)/schedule", route)
             if mcts:
                 try:
+                    raw_ids = payload.get("account_ids")
+                    acct_ids = [str(x) for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else None
+                    raw_map = payload.get("schedule_map")
+                    smap = {str(k): str(v) for k, v in raw_map.items()} if isinstance(raw_map, dict) else None
+                    immediate = bool(payload.get("immediate", False))
                     res = cutter_tab.schedule_parts(
                         self.cfg, mcts.group(1),
                         account_id=str(payload.get("account_id") or cutter_tab.DEFAULT_PROFILE_ID),
+                        account_ids=acct_ids,
+                        schedule_map=smap,
                         start_iso=str(payload.get("start_iso") or ""),
                         gap_minutes=int(payload.get("gap_minutes") or 120),
                         part_nums=payload.get("part_nums"),
                         tz_name=str(payload.get("tz_name") or cutter_tab.DEFAULT_TIMEZONE),
+                        immediate=immediate,
                     )
+                    if immediate:
+                        posted_results = cutter_tab.run_due_cutter_posts(self.cfg)
+                        res["posted_results"] = posted_results
+                        res["items"] = cutter_tab.list_schedule(self.cfg)
                     return self._json(res)
                 except cutter_tab.CutterError as e:
                     return self._err(400, str(e))
